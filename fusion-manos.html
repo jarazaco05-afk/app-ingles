@@ -70,6 +70,10 @@ h2{font-size:14px;font-weight:650;margin-bottom:10px}
 .ajuste output{color:var(--suave);font-variant-numeric:tabular-nums}
 input[type=range]{width:100%;height:22px;accent-color:var(--fus);cursor:pointer;margin:0}
 select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);border-radius:8px;background:var(--fondo)}
+.boton{width:100%;min-height:40px;border:0;border-radius:8px;background:#e9a93a;color:#1d1405;font-weight:650;cursor:pointer}
+.boton:hover{background:#f6bd58}
+.gestos{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:14px 0;font-size:13px}
+.gestos dt{font-weight:600}.gestos dd{margin:0;color:var(--suave)}
 .casilla{display:flex;align-items:center;gap:10px;min-height:34px;cursor:pointer}
 .casilla input{width:17px;height:17px;accent-color:var(--fus);margin:0}
 
@@ -91,7 +95,7 @@ select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);borde
     <div id="inicio"><div>
       <div id="trio"><img alt="" id="i0"><img alt="" id="i2"><img alt="" id="i1"></div>
       <h1>Junta las manos y fusiona</h1>
-      <p>Cada mano lleva una imagen. Acércalas para fusionarlas, sepáralas para deshacer la fusión y chasquea los dedos para soltar el efecto.</p>
+      <p>Cada mano lleva una imagen. Acércalas para fusionarlas, sepáralas para deshacer la fusión y tócate el pecho para ponerte la máscara de Uru, el héroe araña.</p>
       <button id="encender">Activar cámara</button>
       <p id="estado" role="status">El video se procesa en tu navegador y no se envía a ningún lado.</p>
     </div></div>
@@ -102,6 +106,19 @@ select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);borde
     <section>
       <h2>Imágenes</h2>
       <div id="ranuras"></div>
+    </section>
+    <section>
+      <h2>Uru, el héroe araña</h2>
+      <button class="boton" id="mascara" aria-pressed="false">Poner máscara</button>
+      <dl class="gestos">
+        <dt>Tócate el pecho</dt><dd>Pone o quita la máscara</dd>
+        <dt>Índice y meñique</dt><dd>Dispara telaraña, con medio y anular doblados</dd>
+        <dt>Junta y separa</dt><dd>Teje una red entre tus dedos (con máscara)</dd>
+        <dt>Chasquea</dt><dd>Pulso de alerta (con máscara)</dd>
+      </dl>
+      <label class="ajuste"><span>Tamaño de máscara <output></output></span>
+        <input type="range" id="tmascara" min="1" max="1.6" step="0.01" value="1.2"></label>
+      <label class="casilla" style="margin-top:8px"><input type="checkbox" id="ocultar" checked> Ocultar imágenes con la máscara puesta</label>
     </section>
     <section>
       <h2>Comportamiento</h2>
@@ -139,11 +156,13 @@ select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);borde
    Índices: 0 = mano izquierda, 1 = mano derecha, 2 = fusión.
    ============================================================ */
 const VERSION = '1.5.0';
+const MODELO_CARA = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 const CDNS = [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`,
               `https://unpkg.com/@mediapipe/tasks-vision@${VERSION}`];
 const MODELO = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 const CFG = {
+  caraAncho: 480,         // ídem para la cara
   detAncho: 640,          // ancho del cuadro que va al detector
   inicioAtraccion: 2.2,   // la atracción empieza a umbral × esto
   histeresis: 1.3,        // la fusión se deshace a umbral × esto
@@ -167,14 +186,14 @@ const video = $('video'), lienzo = $('lienzo'), puntos = $('puntos'), escena = $
 const op = {};
 const formatos = {
   umbral: v => v.toFixed(2) + ' × mano', tamano: v => v.toFixed(2) + ' × mano',
-  suavizado: v => Math.round(v * 100) + ' %', sensibilidad: v => Math.round(v * 100) + ' %',
+  suavizado: v => Math.round(v * 100) + ' %', tmascara: v => Math.round(v * 100) + ' %', sensibilidad: v => Math.round(v * 100) + ' %',
 };
-for (const id of ['umbral', 'tamano', 'suavizado', 'sensibilidad']) {
+for (const id of ['umbral', 'tamano', 'suavizado', 'sensibilidad', 'tmascara']) {
   const el = $(id), sal = el.parentElement.querySelector('output');
   const f = () => { op[id] = +el.value; sal.textContent = formatos[id](op[id]); };
   el.addEventListener('input', f); f();
 }
-for (const id of ['girar', 'invertir', 'esqueleto']) {
+for (const id of ['girar', 'invertir', 'esqueleto', 'ocultar']) {
   const el = $(id), f = () => { op[id] = el.checked; };
   el.addEventListener('change', f); f();
 }
@@ -187,11 +206,15 @@ puntos.hidden = !op.esqueleto;
 /* ============================================================
    1. Detector. La misma función corre en un Web Worker (para no
    frenar el dibujo) o, si el navegador no puede, en el hilo principal.
+   Manos y cara tienen cada una su propio worker.
    ============================================================ */
 function crearDetector() {
-  let lm = null, ultimo = 0;
+  let lm = null, ultimo = 0, esCara = false;
+  // Mejillas, frente, mentón, nariz y contorno de ojos: lo único que usa la máscara
+  const CARA = [234, 454, 10, 152, 1, 33, 133, 159, 145, 362, 263, 386, 374];
   return {
-    async iniciar({ cdns, modelo, modulo, ancho, alto }) {
+    async iniciar({ cdns, modelo, modulo, ancho, alto, cara }) {
+      esCara = cara;
       let vision, base, error;
       for (const c of cdns) {
         try { vision = await import(c + '/vision_bundle.mjs'); base = c; break; } catch (e) { error = e; }
@@ -200,11 +223,11 @@ function crearDetector() {
       const archivos = await vision.FilesetResolver.forVisionTasks(base + '/wasm', modulo);
       for (const delegate of ['GPU', 'CPU']) {
         try {
-          lm = await vision.HandLandmarker.createFromOptions(archivos, {
-            baseOptions: { modelAssetPath: modelo, delegate },
-            runningMode: 'VIDEO', numHands: 2,
-            minHandDetectionConfidence: .5, minHandPresenceConfidence: .5, minTrackingConfidence: .5,
-          });
+          const comun = { baseOptions: { modelAssetPath: modelo, delegate }, runningMode: 'VIDEO', minTrackingConfidence: .5 };
+          lm = cara ? await vision.FaceLandmarker.createFromOptions(archivos, { ...comun, numFaces: 1 })
+            : await vision.HandLandmarker.createFromOptions(archivos, {
+              ...comun, numHands: 2, minHandDetectionConfidence: .5, minHandPresenceConfidence: .5,
+            });
           // Calentamiento: compila shaders ahora y no en el primer cuadro real
           const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(ancho, alto)
             : Object.assign(document.createElement('canvas'), { width: ancho, height: alto });
@@ -218,7 +241,13 @@ function crearDetector() {
     // Salida: 128 números por mano = [esIzquierda, confianza, 21×(x,y,z) imagen, 21×(x,y,z) metros]
     detectar(img, t) {
       ultimo = Math.max(ultimo + 1, t);
-      const r = lm.detectForVideo(img, ultimo), n = Math.min(2, r.landmarks.length), out = new Float32Array(n * 128);
+      const r = lm.detectForVideo(img, ultimo);
+      if (esCara) {
+        const f = r.faceLandmarks[0], out = new Float32Array(f ? CARA.length * 3 : 0);
+        if (f) CARA.forEach((k, i) => { out[i * 3] = f[k].x; out[i * 3 + 1] = f[k].y; out[i * 3 + 2] = f[k].z; });
+        return out;
+      }
+      const n = Math.min(2, r.landmarks.length), out = new Float32Array(n * 128);
       for (let h = 0; h < n; h++) {
         const cat = r.handedness[h][0], a = r.landmarks[h], w = r.worldLandmarks[h];
         let o = h * 128;
@@ -231,11 +260,13 @@ function crearDetector() {
   };
 }
 
-let detectar = null;       // (bitmap, t) => void; responde por alResultado
-let ocupado = false, pendiente = false, sinCrop = false;
+const canal = (ancho, alRecibir) => ({ ancho, alRecibir, detectar: null, ocupado: false, pendiente: false, ultimo: 0 });
+const cManos = canal(CFG.detAncho, (r, t) => alResultado(r, t)), cCara = canal(CFG.caraAncho, (r, t) => alResultadoCara(r, t));
+let sinCrop = false;
 
-async function prepararDetector() {
-  const conf = { cdns: CDNS, modelo: MODELO, ancho: CFG.detAncho, alto: 360 };
+async function prepararDetector(c, modelo, cara) {
+  const conf = { cdns: CDNS, modelo, cara, ancho: c.ancho, alto: Math.round(c.ancho * 9 / 16) };
+  const recibir = (r, t) => { c.ocupado = false; c.alRecibir(r, t); if (c.pendiente) bombear(c); };
   try {
     if (typeof OffscreenCanvas === 'undefined') throw Error('sin OffscreenCanvas');
     const codigo = `const d=(${crearDetector})();
@@ -253,29 +284,29 @@ async function prepararDetector() {
     // Con doble clic (file://) Chrome rechaza los workers blob:, pero acepta data:
     const w = await (location.protocol === 'file:' ? abrir('data:text/javascript,' + encodeURIComponent(codigo))
       : abrir(URL.createObjectURL(new Blob([codigo], { type: 'text/javascript' }))));
-    w.onmessage = ({ data }) => alResultado(data.r, data.t);
-    detectar = (img, t) => w.postMessage({ img, t }, [img]);
+    w.onmessage = ({ data }) => recibir(data.r, data.t);
+    c.detectar = (img, t) => w.postMessage({ img, t }, [img]);
   } catch (e) {
     console.warn('Detector en el hilo principal:', e);
     const d = crearDetector();
     await d.iniciar({ ...conf, modulo: false });
-    detectar = (img, t) => { let r; try { r = d.detectar(img, t); } catch (_) { r = new Float32Array(0); } img.close(); alResultado(r, t); };
+    c.detectar = (img, t) => { let r; try { r = d.detectar(img, t); } catch (_) { r = new Float32Array(0); } img.close(); recibir(r, t); };
   }
 }
 
 /* Un solo cuadro en vuelo: si el detector está ocupado, se salta al más reciente */
-async function bombear() {
-  if (!detectar || video.readyState < 2) return;
-  if (ocupado) { pendiente = true; return; }
-  ocupado = true; pendiente = false;
-  const t = performance.now();
+async function bombear(c) {
+  if (!c.detectar || video.readyState < 2) return;
+  if (c.ocupado) { c.pendiente = true; return; }
+  c.ocupado = true; c.pendiente = false;
+  const t = c.ultimo = performance.now();
   try {
-    const w = Math.min(CFG.detAncho, video.videoWidth), h = Math.round(w * video.videoHeight / video.videoWidth);
+    const w = Math.min(c.ancho, video.videoWidth), h = Math.round(w * video.videoHeight / video.videoWidth);
     let img;
     if (!sinCrop) try { img = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }); } catch (_) { sinCrop = true; }
     if (!img) img = await createImageBitmap(video);
-    detectar(img, t);
-  } catch (_) { ocupado = false; }
+    c.detectar(img, t);
+  } catch (_) { c.ocupado = false; }
 }
 
 /* ============================================================
@@ -340,7 +371,9 @@ class Mano {
     this.rx = this.ry = this.rs = this.ra = 0;        // dibujado (ritmo de pantalla)
     this.presencia = 0; this.golpe = 0; this.vgolpe = 0; // resorte de escala del chasquido
     this.ida = false; this.dis = 0;                    // desintegración
-    this.lm = new Float32Array(42);
+    this.lm = new Float32Array(42); this.lmr = new Float32Array(42);   // puntos crudos y suavizados
+    this.tela = 0; this.tTela = -1e9; this.disparo = null;
+    this.pecho = 0; this.tPecho = 0; this.pechoListo = true;
   }
   viva(t) { return t - this.visto < gracia; }
 }
@@ -348,7 +381,7 @@ const manos = [new Mano(), new Mano()];
 function intercambiarManos() { manos.reverse(); manos[0].erradas = manos[1].erradas = 0; }
 
 /* Lectura cruda de una detección */
-const det = [0, 1].map(() => ({ izq: 0, conf: 0, x: 0, y: 0, s: 0, c: 1, n: 0, d: 0, m: 0, lm: new Float32Array(42) }));
+const det = [0, 1].map(() => ({ izq: 0, conf: 0, x: 0, y: 0, s: 0, c: 1, n: 0, d: 0, m: 0, fx: 0, fy: 0, tela: false, dorso: 0, lm: new Float32Array(42) }));
 const PALMA = [0, 5, 9, 13, 17], PESO = [.2, .2, .25, .2, .15];
 let aspecto = 16 / 9;
 
@@ -366,6 +399,14 @@ function leer(r, o, D) {
   const dist = (a, b) => Math.hypot(r[W + a * 3] - r[W + b * 3], r[W + a * 3 + 1] - r[W + b * 3 + 1], r[W + a * 3 + 2] - r[W + b * 3 + 2]);
   const p = dist(0, 9) || 1e-3;
   D.d = dist(4, 12) / p; D.m = dist(12, 0) / p;
+  // Gesto de telaraña: índice y meñique estirados, medio y anular doblados
+  const est = (punta, nudo) => dist(punta, 0) / dist(nudo, 0);
+  D.tela = est(8, 6) > 1.15 && est(20, 18) > 1.08 && est(12, 10) < 1.06 && est(16, 14) < 1.06;
+  // Hacia dónde apunta la mano, en 3D: si (fx,fy) es corto, apunta a la cámara
+  D.fx = -(r[W + 27] - r[W]) / p; D.fy = (r[W + 28] - r[W + 1]) / p;
+  // > 0 si se ve el dorso (como cuando la mano se apoya en el pecho)
+  const ax = D.lm[10] - D.lm[0], ay = D.lm[11] - D.lm[1], bx = D.lm[34] - D.lm[0], by = D.lm[35] - D.lm[1];
+  D.dorso = (D.izq ? 1 : -1) * (ax * by - ay * bx) / (D.s * D.s);
 }
 
 /* Costo de asignar una detección a una mano: cercanía + etiqueta izquierda/derecha */
@@ -382,17 +423,18 @@ function actualizarMano(i, D, t) {
   m.t = m.visto = t;
   m.x = m.fx.paso(D.x, dt, k); m.y = m.fy.paso(D.y, dt, k); m.s = m.fs.paso(D.s, dt, k);
   m.a = Math.atan2(m.fn.paso(D.n, dt, k), m.fc.paso(D.c, dt, k));
-  if (nueva && m.presencia < .05) { m.rx = m.x; m.ry = m.y; m.rs = m.s; m.ra = m.a; }
+  if (nueva && m.presencia < .05) { m.rx = m.x; m.ry = m.y; m.rs = m.s; m.ra = m.a; m.lmr.set(D.lm); }
   m.lm.set(D.lm);
   // Etiqueta equivocada de forma sostenida (p. ej. entró de canto): se corrige
   const mal = (D.izq ^ (op.invertir ? 1 : 0)) !== (i === 0 ? 1 : 0);
   m.erradas = mal && D.conf > .8 ? m.erradas + 1 : Math.max(0, m.erradas - 2);
-  if (m.snap.paso(t, D.d, D.m, op.sensibilidad) && D.s > .05 && t - fus.cambio > 500) alChasquear(i);
+  revisarPecho(m, manos[1 - i], D, t); revisarTela(m, D, t);
+  if (m.snap.paso(t, D.d, D.m, op.sensibilidad) && D.s > .05 && t - fus.cambio > 500 && t - m.tTela > 500) alChasquear(i);
 }
 
 let detCuenta = 0, ultimaMano = 0;
 function alResultado(r, t) {
-  ocupado = false; detCuenta++; medirRitmo(t);
+  detCuenta++; medirRitmo(t);
   let n = r.length / 128;
   for (let h = 0; h < n; h++) leer(r, h * 128, det[h]);
   // La misma mano detectada dos veces
@@ -414,7 +456,6 @@ function alResultado(r, t) {
   }
   evaluarFusion(t);
   if (op.esqueleto) dibujarPuntos(t);
-  if (pendiente) bombear();
 }
 
 /* ============================================================
@@ -453,10 +494,12 @@ function cambiarFusion(si, t) {
   fus.activa = si; fus.cambio = t;
   if (si) {
     fus.brillo = 1; fus.vesc = 5;
+    if (soloArana()) { red.on = true; red.a = 1; red.largo = 0; onda(fus.x, fus.y, .25); chispas(fus.x, fus.y, 40, .9, BLANCO); return; }
     onda(fus.x, fus.y, .5);
     estallar(2, 130, .9); chispas(fus.x, fus.y, 90, 1.5);
   } else {
     fus.cerca = 0;
+    if (soloArana()) return;
     onda(fus.x, fus.y, .28);
     if (fus.mix > .4) { estallar(2, 170, .8); }
     for (const m of manos) m.vgolpe += 3;
@@ -468,6 +511,7 @@ function cambiarFusion(si, t) {
    ============================================================ */
 let destello = 0;
 function alChasquear(i) {
+  if (masc.on) { masc.alerta = 1; onda(cara.r[0], cara.r[1], .45); if (soloArana()) return; }
   const enFusion = fus.activa, idx = enFusion ? 2 : i, S = spr[idx];
   const x = enFusion ? fus.rx : manos[i].rx, y = enFusion ? fus.ry : manos[i].ry;
   onda(x, y, 1);
@@ -526,9 +570,10 @@ function reunir(i, n) {
     particula(S.x + Math.cos(a) * d, S.y + Math.sin(a) * d, 0, 0, azar(.5, .95), azar(.006, .013), r, g, b, 2, u, v, i);
   });
 }
-function chispas(x, y, n, fuerza) {
+const BLANCO = [1, 1, 1];
+function chispas(x, y, n, fuerza, tono) {
   for (let k = 0; k < n; k++) {
-    const a = azar(0, 6.283), v = fuerza * azar(.3, 1), c = imgs[k & 1] ? imgs[k & 1].tono : [1, 1, 1];
+    const a = azar(0, 6.283), v = fuerza * azar(.3, 1), c = tono || (imgs[k & 1] ? imgs[k & 1].tono : BLANCO);
     particula(x, y, Math.cos(a) * v, Math.sin(a) * v, azar(.25, .7), azar(.004, .009),
       mezcla(c[0], 1, .45), mezcla(c[1], 1, .45), mezcla(c[2], 1, .45));
   }
@@ -669,13 +714,15 @@ float r(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }`;
 const FS = {
   video: `#version 300 es
-precision highp float; in vec2 q; out vec4 o; uniform sampler2D t; uniform vec2 uMitad; uniform float uAsp,uOsc,uDest; uniform vec4 uOndas[4];
+precision highp float; in vec2 q; out vec4 o; uniform sampler2D t; uniform vec2 uMitad; uniform float uAsp,uOsc,uDest,uAlerta; uniform vec4 uOndas[4];
 void main(){ vec2 e=q*uMitad, s=vec2(0); float luz=0.;
   for(int i=0;i<4;i++){ vec4 w=uOndas[i]; if(w.w<=0.) continue;
     vec2 d=e-w.xy; float l=length(d)+1e-4, x=(l-w.z)/.09, a=exp(-x*x)*w.w; s-=d/l*a*.07; luz+=a*.22; }
   vec2 a=e+s, u=vec2(.5-a.x/uAsp,.5+a.y), k=vec2(-s.x/uAsp,s.y)*.35;
   vec3 c=vec3(texture(t,u+k).r,texture(t,u).g,texture(t,u-k).b);
-  c*=uOsc*(1.-.22*dot(q,q)*.5); o=vec4(c+luz+uDest,1); }`,
+  c*=uOsc*(1.-.22*dot(q,q)*.5);
+  if(uAlerta>.01){ float b=smoothstep(.35,1.25,length(q))*uAlerta; c=mix(c,vec3(dot(c,vec3(.3,.6,.1)))*vec3(1.25,.85,.35),b*.75); }
+  o=vec4(c+luz+uDest,1); }`,
   sprite: `#version 300 es
 precision highp float; in vec2 q; out vec4 o; uniform sampler2D t; uniform float uAlfa,uBlur,uDis,uBrillo; uniform vec3 uTono;${RUIDO}
 void main(){ vec2 u=q*.5+.5; vec4 c;
@@ -709,11 +756,95 @@ void main(){ float x=q.x*.5+.5, v=0.; float amp=.55*(1.-q.x*q.x);
 precision mediump float; in vec4 c; out vec4 o;
 void main(){ float d=length(gl_PointCoord-.5)*2.; float a=smoothstep(1.,.15,d)*c.a; o=vec4((c.rgb+smoothstep(.45,0.,d)*.25)*a,a*.55); }`,
 };
+/* Máscara: una cabeza 3D paramétrica colocada con los ejes de la cara.
+   Unidades del objeto: 1 = medio ancho de la cara. x hacia la derecha en pantalla, y arriba, z hacia la cámara. */
+const VS_CABEZA = `#version 300 es
+precision highp float; in vec2 p; uniform vec2 uEsc,uO; uniform vec3 uR,uU,uF; uniform float uW,uTop,uBot,uCuello,uAsp; uniform sampler2D t;
+out vec3 vO,vN; out vec2 vE,vA; flat out vec3 vLuz;
+vec3 forma(vec2 a){
+  float u=a.x*6.28318, x=sin(u), z=cos(u);
+  if(uCuello>.5){ float k=a.y, w=.64+.16*k*k*k; return vec3(x*w,mix(-uBot*.45,-uBot-.55-.14*z,k),z*w*.95-.28); }
+  float v=mix(.004,.996,a.y)*3.14159, c=cos(v), e=pow(sin(v),.85), b=max(0.,-c), y=c>0.?c*uTop:c*uBot;
+  x*=e*1.05; z*=e*(z>0.?1.06:1.2*(1.-.45*b));
+  z+=step(0.,z)*.2*exp(-x*x/.045-pow((y+uBot*.3)/.3,2.));       // la nariz se insinúa bajo la tela
+  return vec3(x,y,z-.05);
+}
+void main(){
+  vec3 o=forma(p), du=forma(p+vec2(.004,0))-o, dv=forma(p+vec2(0,.004))-o, n=normalize(cross(dv,du)+1e-6);
+  if(dot(n,o-vec3(0,uCuello>.5?o.y:0.,uCuello>.5?-.28:-.05))<0.) n=-n;
+  vec3 P=uW*(o.x*uR+o.y*uU+o.z*uF); vE=uO+P.xy; vO=o; vA=p; vN=n.x*uR+n.y*uU+n.z*uF;
+  vec3 l=vec3(0); for(int i=0;i<9;i++) l+=textureLod(t,vec2(float(i%3)*.3+.2,float(i/3)*.3+.2),0.).rgb;
+  l/=9.; float g=dot(l,vec3(.3,.6,.1)); vLuz=mix(vec3(g),l,.5)*.75+.42;      // toma la luz del cuarto
+  gl_Position=vec4(vE*uEsc,0,1); }`;
+FS.cabeza = `#version 300 es
+precision highp float; in vec3 vO,vN; in vec2 vE,vA; flat in vec3 vLuz; out vec4 o;
+uniform float uTop,uBot,uCuello,uP,uT,uOjo,uRad[2]; uniform vec2 uAbre,uMan[42];${RUIDO}
+float seg(vec2 p,vec2 a,vec2 b){ vec2 d=b-a,e=p-a; return length(e-d*clamp(dot(e,d)/(dot(d,d)+1e-7),0.,1.)); }
+float mano(int k,float rad){ float d=9.;
+  for(int f=0;f<5;f++){ int b=k+1+f*4; for(int j=0;j<3;j++) d=min(d,seg(vE,uMan[b+j],uMan[b+j+1])-rad*.105);
+    d=min(d,seg(vE,uMan[k],uMan[b])-rad*(f==0?.12:.2)); }
+  return min(d,seg(vE,uMan[k+5],uMan[k+17])-rad*.15); }
+// Lente principal: pentágono afilado; los menores son rombos
+float lente(vec2 q,float ab){ q.y=(q.y-.02)/mix(.3,1.,ab)+.02;
+  vec2 v[5]=vec2[5](vec2(.15,-.07),vec2(.36,-.17),vec2(.74,-.02),vec2(.88,.27),vec2(.44,.10));
+  float d=dot(q-v[0],q-v[0]),g=1.;
+  for(int i=0,j=4;i<5;j=i,i++){ vec2 e=v[j]-v[i],w=q-v[i],b=w-e*clamp(dot(w,e)/dot(e,e),0.,1.); d=min(d,dot(b,b));
+    bvec3 c=bvec3(q.y>=v[i].y,q.y<v[j].y,e.x*w.y>e.y*w.x); if(all(c)||all(not(c))) g=-g; }
+  return g*sqrt(d); }
+float rombo(vec2 q,vec2 c,vec2 t){ q=abs(q-c)/t; return (q.x+q.y-1.)*min(t.x,t.y)*.75; }
+float linea(float d,float g){ float a=fwidth(d); return 1.-smoothstep(g,g+a*1.4,abs(d)); }
+void main(){
+  vec3 N=normalize(vN); float nz=N.z; if(nz<=0.) discard;
+  float al=clamp(nz/(fwidth(nz)*1.5+1e-4),0.,1.);
+  // Se forma de abajo hacia arriba
+  float alt=(vO.y+uBot)/(uTop+uBot)+(r(vO.xy*7.+vO.z*3.)-.5)*.16, lim=uP*1.75-.6, falta=lim-alt;
+  al*=smoothstep(0.,.015,falta); if(al<.005) discard;
+  for(int m=0;m<2;m++) if(uRad[m]>0.){ float d=mano(m*21,uRad[m]); al*=smoothstep(-.012,.008,d/ (uRad[m]*4.)); }
+  vec3 L=normalize(vec3(-.45,-.75,.75)), H=normalize(L+vec3(0,0,1));
+  float dif=dot(N,L)*.5+.5; dif=dif*dif*.95+.18;
+  float trama=r(vO.xy*90.+vO.z*50.)*.5+.5*r(vec2(vO.x+vO.y,vO.x-vO.y)*120.), spec=pow(max(dot(N,H),0.),26.);
+  vec3 noche=vec3(.025,.085,.105), jade=vec3(.02,.36,.34), oro=vec3(.98,.64,.17), c=noche;
+  float dorado=0., x=abs(vO.x), y=vO.y-(uCuello>.5?0.:uOjo);
+  if(uCuello>.5){ float b=fract(y*3.6); c=mix(noche,jade*.6,step(.5,b)); dorado=linea(abs(b-.5)-.0,.045); }
+  else {
+    // Greca andina: bandas escalonadas que suben hacia las sienes
+    float k=2.9, w=.235, e=floor(x/w), n0=(y-e*.16)*k, n1=(y-(e+1.)*.16)*k, n2=(y-max(e-1.,0.)*.16)*k, b=floor(n0), fx=fract(x/w)*w;
+    c=mix(noche,jade,mod(b,2.)); 
+    dorado=max(linea((fract(n0+.5)-.5)/k,.0065),
+      max(b!=floor(n1)?linea(w-fx,.0065):0., b!=floor(n2)&&e>0.?linea(fx,.0065):0.));
+    // Placa central y mandíbula lisas, para que respire el diseño
+    float placa=max(x-.085-.05*step(.75,y)-.05*step(.95,y),-(y+.05)), man=max(x-.46-.10*step(-.62,y)-.10*step(-.5,y),y+.38);
+    float liso=min(placa,man); c=mix(c,noche*.7,1.-smoothstep(0.,.01,liso)); dorado=mix(dorado,0.,1.-smoothstep(0.,.01,liso));
+    dorado=max(dorado,linea(liso,.013));
+    if(man<0.){ float g=abs(fract(x*7.+.5)-.5)/7.; dorado=max(dorado,(1.-smoothstep(.006,.012,g))*step(y,-.46)*.55); }
+    dorado*=smoothstep(-.35,.05,vO.z)*.85+.15;
+  }
+  c=c*dif*(.8+.4*trama)+vec3(.35,.75,.8)*spec*.3;
+  c=mix(c,oro*(dif*.95+.12)+vec3(1.,.9,.6)*spec*.9,dorado);
+  c*=mix(.4,1.,smoothstep(0.,.5,nz));
+  if(uCuello>.5) c*=mix(.3,1.,smoothstep(.2,.85,vA.y));
+  else if(vO.z>-.1){
+    vec2 q=vec2(x,y); float ab=mix(uAbre.y,uAbre.x,step(0.,vO.x));
+    float f=min(lente(q,ab),min(rombo(q,vec2(.25,.42),vec2(.085,.11)),rombo(q,vec2(.50,.54),vec2(.065,.085)))), aa=fwidth(q.y)+fwidth(q.x)+1e-4;
+    float marco=1.-smoothstep(-aa,aa,f-.045), vid=1.-smoothstep(-aa,aa,f);
+    vec3 cm=vec3(.02,.03,.04)*dif+spec*.3, cv=mix(vec3(1.,.38,.04),vec3(1.,.93,.6),smoothstep(0.,-.09,f))*(1.05+.12*sin(uT*2.5));
+    c=mix(c,cm,marco); c+=vec3(1.,.5,.1)*exp(-max(f,0.)*22.)*.35*(1.-vid);
+    c=mix(c,cv/vLuz,vid);                                          // brillan igual aunque el cuarto esté oscuro
+  }
+  c*=vLuz;
+  float borde=exp(-falta*26.)*step(uP,.999); c=mix(c,mix(vec3(1.,.72,.25),vec3(.3,1.,.9),r(vO.xy*12.+uT*3.))*1.7,borde);
+  o=vec4(c*al,al); }`;
+const VS_HEBRA = `#version 300 es
+in vec2 p; in float s; in vec4 k; uniform vec2 uEsc; out float v; out vec4 c; void main(){ v=s; c=k; gl_Position=vec4(p*uEsc,0,1); }`;
+FS.hebra = `#version 300 es
+precision mediump float; in float v; in vec4 c; out vec4 o;
+void main(){ float d=abs(v),f=fwidth(v)+.01,n=1.-smoothstep(.62-f,.62+f*.5,d),b=1.-smoothstep(1.-f*1.5,1.,d); float a=mix(.4,1.,n)*b*c.a;
+  o=vec4(mix(vec3(.05,.06,.1),c.rgb*(1.-d*d*.35),n)*a,a); }`;
 const VS_PUNTO = `#version 300 es
 in vec2 p; in float t; in vec4 k; uniform vec2 uEsc; out vec4 c;
 void main(){ gl_Position=vec4(p*uEsc,0,1); gl_PointSize=max(t,1.5); c=k; }`;
 
-let gl = null, prog = {}, vaoQ, vaoP, bufP, texVideo, videoTam = '';
+let gl = null, prog = {}, vaoQ, vaoP, bufP, vaoM, nMalla = 0, vaoH, bufH, texVideo, videoTam = '';
 const vista = { W: 1, H: 1, S: 1, ex: 1, ey: 1 };   // S = píxeles de lienzo por unidad
 
 function compilar(vs, fs) {
@@ -741,6 +872,24 @@ function iniciarGL() {
   let o = 0;
   for (const [n, c] of [['p', 2], ['t', 1], ['k', 4]]) {
     const l = gl.getAttribLocation(prog.punto.p, n);
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, c, gl.FLOAT, false, 28, o); o += c * 4;
+  }
+  // Malla de la cabeza: rejilla (u, v) que el vertex shader curva
+  prog.cabeza = compilar(VS_CABEZA, FS.cabeza);
+  const NU = 64, NV = 44, vs = [], is = [];
+  for (let j = 0; j <= NV; j++) for (let i = 0; i <= NU; i++) vs.push(i / NU, j / NV);
+  for (let j = 0; j < NV; j++) for (let i = 0; i < NU; i++) { const a = j * (NU + 1) + i, b = a + NU + 1; is.push(a, b, a + 1, a + 1, b, b + 1); }
+  nMalla = is.length;
+  vaoM = gl.createVertexArray(); gl.bindVertexArray(vaoM);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vs), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(is), gl.STATIC_DRAW);
+  prog.hebra = compilar(VS_HEBRA, FS.hebra);
+  vaoH = gl.createVertexArray(); gl.bindVertexArray(vaoH);
+  bufH = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufH); gl.bufferData(gl.ARRAY_BUFFER, HB.byteLength, gl.DYNAMIC_DRAW);
+  o = 0;
+  for (const [n, c] of [['p', 2], ['s', 1], ['k', 4]]) {
+    const l = gl.getAttribLocation(prog.hebra.p, n);
     gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, c, gl.FLOAT, false, 28, o); o += c * 4;
   }
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);     // alfa premultiplicado
@@ -792,7 +941,255 @@ function sprite(i, blur, dis, brillo) {
 }
 
 /* ============================================================
-   8. Bucle de dibujo (ritmo de pantalla, separado del detector)
+   8. Uru, el héroe araña: cara, pecho, máscara y telarañas
+   ============================================================ */
+/* Cara: 14 valores filtrados = centro x,y · medio ancho · alto a la frente · alto al mentón ·
+   altura de ojos · apertura de cada ojo · eje derecho (3) · eje arriba (3) */
+const cara = {
+  visto: -1e9, t: 0, v: new Float32Array(14), r: new Float32Array(14), pres: 0, barbaX: 0, barbaY: 0, alto: 0,
+  f: [[2, 14], [2, 14], [1, 3], [1.2, 3], [1.6, 5], [1, 3], [5, 6], [5, 6], [1.6, 3], [1.6, 3], [1.4, 3], [1.6, 3], [1.6, 3], [1.4, 3]].map(([a, b]) => new OneEuro(a, b)),
+};
+const masc = { on: false, p: 0, ocul: 0, alerta: 0, telon: 0 };
+const soloArana = () => masc.on && op.ocultar;
+const tmp = new Float32Array(14), C3 = new Float32Array(39);
+
+function alResultadoCara(r, t) {
+  if (!r.length) return;
+  for (let i = 0; i < 13; i++) { C3[i * 3] = (.5 - r[i * 3]) * aspecto; C3[i * 3 + 1] = r[i * 3 + 1] - .5; C3[i * 3 + 2] = -r[i * 3 + 2] * aspecto; }
+  const P = (i, k) => C3[i * 3 + k], d2 = (a, b) => Math.hypot(P(a, 0) - P(b, 0), P(a, 1) - P(b, 1), P(a, 2) - P(b, 2));
+  const ox = (P(0, 0) + P(1, 0)) / 2, oy = (P(0, 1) + P(1, 1)) / 2, oz = (P(0, 2) + P(1, 2)) / 2;
+  let rx = P(0, 0) - P(1, 0), ry = P(0, 1) - P(1, 1), rz = P(0, 2) - P(1, 2); const w = Math.hypot(rx, ry, rz) || 1e-3;
+  rx /= w; ry /= w; rz /= w;
+  let ux = P(2, 0) - P(3, 0), uy = P(2, 1) - P(3, 1), uz = P(2, 2) - P(3, 2); const k = ux * rx + uy * ry + uz * rz;
+  ux -= k * rx; uy -= k * ry; uz -= k * rz; const h = Math.hypot(ux, uy, uz) || 1e-3; ux /= h; uy /= h; uz /= h;
+  const sobre = (x, y, z) => (x - ox) * ux + (y - oy) * uy + (z - oz) * uz;
+  const ojos = k => (P(5, k) + P(6, k) + P(9, k) + P(10, k)) / 4, abre = (a, b, c, d) => clamp((d2(a, b) / d2(c, d) - .1) / .2, 0, 1.15);
+  tmp.set([ox, oy, w / 2, sobre(P(2, 0), P(2, 1), P(2, 2)), -sobre(P(3, 0), P(3, 1), P(3, 2)), sobre(ojos(0), ojos(1), ojos(2)),
+    abre(7, 8, 5, 6), abre(11, 12, 9, 10), rx, ry, rz, ux, uy, uz]);
+  const nueva = t - cara.visto > 900, dt = clamp((t - cara.t) / 1000, .004, .5);
+  if (nueva) for (const f of cara.f) f.reset();
+  for (let i = 0; i < 14; i++) cara.v[i] = cara.f[i].paso(tmp[i], dt);
+  if (nueva) cara.r.set(cara.v);
+  cara.t = cara.visto = t;
+  cara.barbaX = P(3, 0); cara.barbaY = P(3, 1); cara.alto = Math.hypot(P(2, 0) - P(3, 0), P(2, 1) - P(3, 1));
+}
+
+/* Pecho = justo debajo del mentón. Para no confundirlo con "mostrar la mano", se pide que
+   la mano se vea de dorso, esté quieta, tenga el tamaño que le toca a esa distancia y vaya sola. */
+function revisarPecho(m, otra, D, t) {
+  const dt = Math.min(t - m.tPecho, 200), H = cara.alto; m.tPecho = t;
+  const x = (D.x + D.lm[24]) / 2, y = (D.y + D.lm[25]) / 2;
+  const zona = t - cara.visto < 1200 && Math.abs(x - cara.barbaX) < H * .8 && y > cara.barbaY + H * .25 && y < cara.barbaY + H * 1.8;
+  if (!zona) { m.pecho = Math.max(0, m.pecho - dt * 2); m.pechoListo = true; return; }
+  const sola = !(otra.viva(t) && Math.hypot(otra.x - D.x, otra.y - D.y) < H * 1.1);
+  const toca = sola && D.dorso > .1 && D.s > H * .22 && D.s < H * .85 && Math.hypot(m.fx.v, m.fy.v) < .4 && !m.disparo;
+  if (!toca || !m.pechoListo) { m.pecho = Math.max(0, m.pecho - dt); return; }
+  m.pecho += dt;
+  if (m.pecho > 350) { m.pecho = 0; m.pechoListo = false; ponerMascara(!masc.on); }
+}
+
+function ponerMascara(si) {
+  masc.on = si; masc.alerta = 0; red.on = false;
+  if (cara.alto) onda(cara.barbaX, cara.barbaY + cara.alto * .9, .7);
+  $('mascara').textContent = si ? 'Quitar máscara' : 'Poner máscara'; $('mascara').setAttribute('aria-pressed', si);
+}
+$('mascara').addEventListener('click', () => ponerMascara(!masc.on));
+
+/* ---- Hebras: cintas acumuladas en un solo búfer y un solo draw call ---- */
+const HMAX = 26000, HB = new Float32Array(HMAX * 7);
+let hc = 0;
+function vert(x, y, s, c, a) { const o = hc++ * 7; HB[o] = x; HB[o + 1] = y; HB[o + 2] = s; HB[o + 3] = c[0]; HB[o + 4] = c[1]; HB[o + 5] = c[2]; HB[o + 6] = a; }
+function trazo(x0, y0, x1, y1, g, a0, a1 = a0, c = BLANCO) {
+  if (hc + 6 > HMAX || (a0 < .004 && a1 < .004)) return;
+  const dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy) || 1e-6, m = Math.max(g, 2.2 / vista.S) / l, nx = -dy * m, ny = dx * m;
+  vert(x0 + nx, y0 + ny, 1, c, a0); vert(x0 - nx, y0 - ny, -1, c, a0); vert(x1 + nx, y1 + ny, 1, c, a1);
+  vert(x1 + nx, y1 + ny, 1, c, a1); vert(x0 - nx, y0 - ny, -1, c, a0); vert(x1 - nx, y1 - ny, -1, c, a1);
+}
+/* Hebra que cuelga: parábola con caída `c` */
+function colgante(x0, y0, x1, y1, c, g, a, n = 10) {
+  let px = x0, py = y0;
+  for (let i = 1; i <= n; i++) { const s = i / n, x = mezcla(x0, x1, s), y = mezcla(y0, y1, s) + c * 4 * s * (1 - s); trazo(px, py, x, y, g, a); px = x; py = y; }
+}
+
+/* ---- Telaraña radial (impactos y esquinas) ---- */
+function crearTela(x, y, R, a0 = 0, abertura = 6.28318, n = 11) {
+  const llena = abertura > 6, radios = [];
+  for (let i = 0; i < (llena ? n : n + 1); i++) radios.push({ a: a0 + (i + (llena ? azar(-.25, .25) : 0)) / n * abertura, l: R * azar(llena ? .62 : .85, 1) });
+  return { x, y, R, llena, radios, anillos: [.16, .3, .45, .6, .77].map(k => k + azar(-.02, .02)), t: 0, vida: 5 };
+}
+function dibujarTela(T, p, alfa, g) {
+  const n = T.radios.length, caida = T.llena ? suave(T.vida - 1, T.vida, T.t) * .12 : 0;
+  for (const { a, l } of T.radios) {
+    const d = l * p; trazo(T.x, T.y, T.x + Math.cos(a) * d, T.y + Math.sin(a) * d + caida, g * 1.25, alfa, alfa * .85);
+  }
+  for (const k of T.anillos) {
+    const v = suave(k, k + .25, p) * alfa; if (v < .01) continue;
+    for (let i = 0; i < (T.llena ? n : n - 1); i++) {
+      const A = T.radios[i], B = T.radios[(i + 1) % n], x0 = Math.cos(A.a) * A.l * k, y0 = Math.sin(A.a) * A.l * k, x1 = Math.cos(B.a) * B.l * k, y1 = Math.sin(B.a) * B.l * k;
+      let px = x0, py = y0;
+      for (let j = 1; j <= 4; j++) {                    // arco combado hacia el centro
+        const s = j / 4, h = 1 - .22 * 4 * s * (1 - s), x = mezcla(x0, x1, s) * h, y = mezcla(y0, y1, s) * h;
+        trazo(T.x + px, T.y + py + caida * k, T.x + x, T.y + y + caida * k, g, v * .9); px = x; py = y;
+      }
+    }
+  }
+}
+
+/* ---- Disparo ---- */
+const tiros = [], telas = [], red = { on: false, a: 0, largo: 0 };
+function revisarTela(m, D, t) {
+  m.tela = clamp(m.tela + (D.tela ? 1 : -1), 0, 4);
+  if (D.tela) m.tTela = t;
+  if (!m.disparo && m.tela >= 3) {
+    const l = Math.hypot(D.fx, D.fy), mw = vista.W / vista.S / 2, mh = vista.H / vista.S / 2, x = D.lm[0], y = D.lm[1];
+    let tx, ty, R = .2;
+    if (l < .5) { tx = m.x + D.fx * .5; ty = m.y - .08 + D.fy * .5; R = .42; }     // apunta a la cámara: se pega en la pantalla
+    else {
+      const ux = D.fx / l, uy = D.fy / l, bx = ux > 0 ? mw - .05 - x : -mw + .05 - x, by = uy > 0 ? mh - .05 - y : -mh + .05 - y;
+      const d = clamp(Math.min(Math.abs(ux) > .01 ? bx / ux : 9, Math.abs(uy) > .01 ? by / uy : 9), .12, 1.4);
+      tx = x + ux * d; ty = y + uy * d;
+    }
+    m.disparo = { m, tx, ty, R, x, y, t: 0, dur: clamp(Math.hypot(tx - x, ty - y) / 6, .07, .22), pegado: false, suelto: 0, fase: azar(0, 6) };
+    tiros.push(m.disparo); if (tiros.length > 6) tiros.shift();
+    chispas(x, y, 14, .6, BLANCO);
+  } else if (m.disparo && m.tela === 0) { m.disparo.suelto = .001; m.disparo = null; }
+}
+function dibujarTiro(T) {
+  const p = Math.min(1, T.t / T.dur), libre = T.suelto, a = 1 - suave(0, .7, libre), x1 = mezcla(T.x, T.tx, p), y1 = mezcla(T.y, T.ty, p);
+  const dx = x1 - T.x, dy = y1 - T.y, l = Math.hypot(dx, dy) || 1e-3, nx = -dy / l, ny = dx / l, onda = .035 * Math.exp(-T.t * 5) + .05 * Math.min(1, libre * 3), n = 22;
+  for (let k = 0; k < 3; k++) {
+    let px = 0, py = 0;
+    for (let i = 0; i <= n; i++) {
+      const s = i / n, e = Math.sin(Math.PI * s), f = Math.sin(s * l * 26 + k * 2.094 + T.fase) * .0065 * (.35 + .65 * e) + Math.sin(s * 9 - T.t * 34 + T.fase) * onda * e;
+      const x = T.x + dx * s + nx * f, y = T.y + dy * s + ny * f + libre * libre * 1.1 * (1 - s * .5) + libre * .12 * e;
+      if (i) trazo(px, py, x, y, .0042, a); px = x; py = y;
+    }
+  }
+}
+
+/* ---- Red entre los dedos de ambas manos ---- */
+const PUNTAS = [4, 8, 12, 16, 20], punto = (m, k, c) => m.lmr[PUNTAS[k] * 2 + c];
+function dibujarRed() {
+  if (red.a < .01) return;
+  const [A, B] = manos, flojo = (.03 + .02 * Math.sin(reloj * 2.2)) * clamp(1.6 - red.largo * .25, .15, 1.2), N = 8, a = red.a;
+  const en = (k, s, c) => mezcla(punto(A, k, c), punto(B, k, c), s) + (c ? flojo * 4 * s * (1 - s) : 0) + (red.on ? 0 : c * (1 - a) * .25 * Math.sin(Math.PI * s));
+  for (let k = 0; k < 5; k++) colgante(punto(A, k, 0), punto(A, k, 1), punto(B, k, 0), punto(B, k, 1), flojo, .004, a, 14);
+  for (let j = 1; j < N; j++) for (let k = 0; k < 4; k++) {
+    const s = j / N + (k & 1 ? .03 : -.02), x0 = en(k, s, 0), y0 = en(k, s, 1), x1 = en(k + 1, s, 0), y1 = en(k + 1, s, 1);
+    colgante(x0, y0, x1, y1, .008, .0026, a * .85, 3);
+  }
+}
+
+/* ---- Emblema que se carga sobre el pecho mientras lo tocas ---- */
+const ORO = [1, .74, .26];
+function dibujarEmblema(q) {
+  const R = cara.alto * .34, x = cara.barbaX, y = cara.barbaY + cara.alto * .95, a = suave(0, .25, q), n = 40;
+  for (let i = 0; i < n * q; i++) { const u = i / n * 6.2832 - 1.5708, v = (i + 1) / n * 6.2832 - 1.5708; trazo(x + Math.cos(u) * R, y + Math.sin(u) * R, x + Math.cos(v) * R, y + Math.sin(v) * R, .006, a, a, ORO); }
+  trazo(x, y - R * .3, x, y - R * .05, R * .13, a, a, ORO); trazo(x, y - R * .05, x, y + R * .42, R * .17, a, a, ORO);
+  for (const l of [-1, 1]) for (const [ex, ey, fx, fy] of [[.35, -.55, .3, -.85], [.5, -.35, .68, -.6], [.5, .15, .68, .5], [.32, .3, .38, .85]]) {
+    trazo(x, y - R * .05, x + l * ex * R, y + ey * R, .005, a, a, ORO); trazo(x + l * ex * R, y + ey * R, x + l * fx * R, y + fy * R, .005, a, a, ORO);
+  }
+}
+
+/* ---- Pulso de alerta: hexágonos dorados que salen de la cabeza ---- */
+function dibujarAlerta() {
+  const q = masc.alerta * cara.pres; if (q < .02) return;
+  const c = cara.r, avance = -Math.log(q);
+  for (let k = 0; k < 3; k++) {
+    const e = avance - k * .35; if (e <= 0) continue;
+    const R = c[2] * (1.6 + e * 2.4), a = Math.min(1, e * 6) * q; let px = 0, py = 0;
+    for (let i = 0; i <= 6; i++) {
+      const g = i * Math.PI / 3 + .5236, x = c[0] + Math.cos(g) * R, y = c[1] + Math.sin(g) * R * 1.1;
+      if (i) trazo(px, py, x, y, c[2] * .03, a, a, k & 1 ? [.25, .95, .88] : ORO); px = x; py = y;
+    }
+  }
+}
+
+const esquinas = [[-1, -1, 0, .46], [1, -1, 1.5708, .52], [1, 1, 3.1416, .3], [-1, 1, 4.7124, .26]].map(([ex, ey, a, R]) => ({ ex, ey, T: crearTela(0, 0, R, a, 1.5708, 5) }));
+
+function animarArana(ahora, dt, tau) {
+  const v = cara.v, r = cara.r, viva = ahora - cara.visto < Math.max(450, gracia * 1.6);
+  cara.pres += ((viva ? 1 : 0) - cara.pres) * expo(dt, viva ? .06 : .15);
+  const g = suave(.05, .4, Math.hypot(cara.f[0].v, cara.f[1].v)) * .8, lider = viva ? (clamp((tVideo - cara.t) / 1000, 0, .07) + tau) * g : 0, k = expo(dt, tau);
+  for (let i = 0; i < 14; i++) r[i] += (v[i] + (i < 2 ? cara.f[i].v * lider : 0) - r[i]) * k;
+  // Solo avanza con la cara a la vista, para que no te pierdas la transformación
+  if (!masc.on || viva) masc.p = clamp(masc.p + (masc.on ? dt / 1.15 : -dt / .7), 0, 1);
+  masc.ocul += ((soloArana() ? 1 : 0) - masc.ocul) * expo(dt, .15);
+  masc.telon += ((masc.on ? 1 : 0) - masc.telon) * expo(dt, masc.on ? .55 : .2);
+  masc.alerta *= Math.exp(-dt / .7);
+  if (masc.p > .02 && masc.p < .98 && viva) {
+    const y = mezcla(-r[4] - r[2] * .3, r[3] * 1.5, masc.p);
+    for (let i = 0; i < 5; i++) {
+      const x = azar(-1, 1) * r[2] * 1.05, azul = Math.random() < .35;
+      particula(r[0] + r[8] * x + r[11] * y, r[1] + r[9] * x + r[12] * y, azar(-.25, .25), azar(-.35, .1), azar(.3, .7), azar(.005, .011), azul ? .2 : 1, azul ? .9 : .72, azul ? .85 : .25);
+    }
+  }
+  for (let i = tiros.length; i--;) {
+    const T = tiros[i]; T.t += dt;
+    if (T.m.disparo === T && !T.m.viva(ahora)) { T.m.disparo = null; T.m.tela = 0; }
+    if (T.m.disparo === T) { T.x = T.m.lmr[0]; T.y = T.m.lmr[1]; } else { T.suelto += dt; if (T.suelto > .75) { tiros.splice(i, 1); continue; } }
+    if (!T.pegado && T.t >= T.dur) {
+      T.pegado = true; telas.push(crearTela(T.tx, T.ty, T.R * azar(.9, 1.15), azar(0, 6))); if (telas.length > 7) telas.shift();
+      onda(T.tx, T.ty, .22); chispas(T.tx, T.ty, 26, .8, BLANCO);
+    }
+  }
+  for (let i = telas.length; i--;) { telas[i].t += dt; if (telas[i].t > telas[i].vida) telas.splice(i, 1); }
+  // La red nace al juntar las manos y se rompe al estirarla demasiado
+  const [a, b] = manos, juntas = a.viva(ahora) && b.viva(ahora);
+  if (red.on) {
+    red.largo = juntas ? fus.dist : red.largo;
+    if (!soloArana() || red.largo > 8 || ahora - fus.tAmbas > (fus.activa ? 6000 : 900)) {
+      red.on = false; if (juntas) { chispas(fus.x, fus.y, 60, 1.1, BLANCO); onda(fus.x, fus.y, .2); }
+    }
+  } else red.a *= Math.exp(-dt / .18);
+}
+
+function dibujarMascara() {
+  if (masc.p <= 0 || cara.pres < .02) return;
+  const c = cara.r, W = c[2] * op.tmascara, { p, u } = prog.cabeza;
+  let rl = Math.hypot(c[8], c[9], c[10]) || 1, R = [c[8] / rl, c[9] / rl, c[10] / rl], U = [c[11], c[12], c[13]];
+  const orto = () => { const d = U[0] * R[0] + U[1] * R[1] + U[2] * R[2]; U = U.map((v, i) => v - d * R[i]); const l = Math.hypot(...U) || 1; U = U.map(v => v / l); };
+  orto();
+  gl.useProgram(p); gl.bindVertexArray(vaoM); gl.bindTexture(gl.TEXTURE_2D, texVideo);
+  gl.uniform2f(u.uEsc, vista.ex, vista.ey); gl.uniform2f(u.uO, c[0], c[1]); gl.uniform1f(u.uW, W);
+  const alza = (1 + (op.tmascara - 1) * .45) / W;      // al agrandarla crece más a lo ancho, para cubrir las orejas
+  gl.uniform1f(u.uTop, (c[3] + (c[3] + c[4]) * .3) * alza); gl.uniform1f(u.uBot, c[4] * 1.02 * alza); gl.uniform1f(u.uOjo, c[5] / W);
+  gl.uniform1f(u.uP, masc.p * cara.pres); gl.uniform1f(u.uT, reloj); gl.uniform2f(u.uAbre, c[6], c[7]);
+  for (let i = 0; i < 2; i++) { manosU.set(manos[i].lmr, i * 42); radU[i] = manos[i].presencia > .5 ? manos[i].rs : 0; }   // las manos pasan por delante de la máscara
+  gl.uniform2fv(u.uMan, manosU); gl.uniform1fv(u.uRad, radU);
+  for (const cuello of [1, 0]) {
+    const Rs = R, Us = U;
+    if (cuello) { R = [R[0], R[1] * .4, R[2] * .4]; const l = Math.hypot(...R); R = R.map(v => v / l); U = [U[0] * .4, U[1] * .4 - .6, U[2] * .3]; orto(); }
+    const F = [U[1] * R[2] - U[2] * R[1], U[2] * R[0] - U[0] * R[2], U[0] * R[1] - U[1] * R[0]];
+    gl.uniform3fv(u.uR, R); gl.uniform3fv(u.uU, U); gl.uniform3fv(u.uF, F); gl.uniform1f(u.uCuello, cuello);
+    gl.drawElements(gl.TRIANGLES, nMalla, gl.UNSIGNED_SHORT, 0);
+    R = Rs; U = Us;
+  }
+  gl.bindVertexArray(vaoQ);
+}
+const manosU = new Float32Array(84), radU = new Float32Array(2);
+
+function dibujarTelas() {
+  hc = 0;
+  if (masc.telon > .02) {
+    const mw = vista.W / vista.S / 2, mh = vista.H / vista.S / 2, k = Math.min(1, mw * 1.3);
+    for (const { ex, ey, T } of esquinas) {
+      T.x = ex * (mw + .01); T.y = ey * (mh + .01);
+      dibujarTela(k === 1 ? T : { ...T, radios: T.radios.map(q => ({ a: q.a, l: q.l * k })) }, masc.telon * (1 + .012 * Math.sin(reloj * 1.7 + ex)), .85 * masc.telon, .0026);
+    }
+  }
+  for (const T of telas) dibujarTela(T, 1 - Math.exp(-T.t * 22), 1 - suave(T.vida - 1, T.vida, T.t), .0036);
+  for (const T of tiros) dibujarTiro(T);
+  dibujarRed(); dibujarAlerta();
+  const q = Math.max(manos[0].pecho, manos[1].pecho) / 350; if (q > .05) dibujarEmblema(Math.min(1, q));
+  if (!hc) return;
+  gl.useProgram(prog.hebra.p); gl.bindVertexArray(vaoH); gl.bindBuffer(gl.ARRAY_BUFFER, bufH);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, HB, 0, hc * 7); gl.uniform2f(prog.hebra.u.uEsc, vista.ex, vista.ey);
+  gl.drawArrays(gl.TRIANGLES, 0, hc);
+}
+
+/* ============================================================
+   9. Bucle de dibujo (ritmo de pantalla, separado del detector)
    ============================================================ */
 let videoNuevo = false, tVideo = 0, previo = 0, reloj = 0, corriendo = false;
 const ondaU = new Float32Array(16);
@@ -835,7 +1232,8 @@ function animar(ahora, dt) {
     S.x = mezcla(m.rx, fus.rx, hacia); S.y = mezcla(m.ry, fus.ry, hacia);
     S.t = m.rs * op.tamano * (1 - .15 * a - .35 * fus.mix) * Math.max(.2, 1 + m.golpe) * (.7 + .3 * m.presencia);
     S.a = m.ra + (i ? -1 : 1) * fus.mix * 1.2;
-    S.alfa = m.presencia * (1 - suave(.25, .95, fus.mix));
+    for (let j = 0; j < 42; j++) m.lmr[j] += (m.lm[j] + (j & 1 ? vy : vx) * lider - m.lmr[j]) * k;
+    S.alfa = m.presencia * (1 - suave(.25, .95, fus.mix)) * (1 - masc.ocul) * (m.disparo ? .2 : 1);
     if (S.alfa > .05 && m.dis < .3) {
       const med = i;                                   // píxeles de la imagen viajan al punto medio
       emitir(i, a * a * 300 * (1 - fus.mix), dt, (x, y, r, gg, b) =>
@@ -845,11 +1243,12 @@ function animar(ahora, dt) {
   const F = spr[2];
   F.x = fus.rx; F.y = fus.ry; F.a = 0;
   F.t = fus.rs * op.tamano * 1.4 * fus.esc * Math.max(.2, 1 + fus.golpe);
-  F.alfa = suave(.05, .7, fus.mix);
-  if (fus.mix > .5 && fus.dis < .3) emitir(2, 45, dt, (x, y, r, g, b) => {
+  F.alfa = suave(.05, .7, fus.mix) * (1 - masc.ocul);
+  if (fus.mix > .5 && fus.dis < .3 && masc.ocul < .5) emitir(2, 45, dt, (x, y, r, g, b) => {
     const dx = x - F.x, dy = y - F.y; particula(x, y, dx * .9 - dy * 1.4, dy * .9 + dx * 1.4, azar(.5, 1.1), azar(.005, .01), r, g, b);
   });
   for (const o of ondas) o.t += dt;
+  animarArana(ahora, dt, tau);
   moverParticulas(dt);
 }
 
@@ -871,12 +1270,14 @@ function dibujar() {
     ondaU[i * 4] = o.x; ondaU[i * 4 + 1] = o.y; ondaU[i * 4 + 2] = .04 + o.t * 1.7; ondaU[i * 4 + 3] = q > 0 ? q * q * o.f : 0;
   }
   gl.bindTexture(gl.TEXTURE_2D, texVideo);
-  gl.uniform2f(u.uMitad, mw, mh); gl.uniform1f(u.uAsp, aspecto); gl.uniform1f(u.uOsc, 1 - .3 * fus.atraccion); gl.uniform1f(u.uDest, destello * .45);
+  gl.uniform2f(u.uMitad, mw, mh); gl.uniform1f(u.uAsp, aspecto); gl.uniform1f(u.uOsc, 1 - .3 * fus.atraccion * (1 - masc.ocul) - .25 * masc.alerta); gl.uniform1f(u.uAlerta, masc.alerta); gl.uniform1f(u.uDest, destello * .45);
   gl.uniform4fv(u.uOndas, ondaU);
   cuadro();
 
+  dibujarMascara();
+
   const A = imgs[0] ? imgs[0].tono : [1, 1, 1], B = imgs[1] ? imgs[1].tono : [1, 1, 1], a = fus.atraccion;
-  const visibles = manos[0].presencia * manos[1].presencia * (1 - manos[0].dis) * (1 - manos[1].dis);
+  const visibles = manos[0].presencia * manos[1].presencia * (1 - manos[0].dis) * (1 - manos[1].dis) * (1 - masc.ocul);
   const lazo = suave(.12, .8, a) * (1 - fus.mix) * visibles;
   if (lazo > .01) {
     const dx = spr[1].x - spr[0].x, dy = spr[1].y - spr[0].y, l = Math.hypot(dx, dy);
@@ -884,7 +1285,7 @@ function dibujar() {
     gl.uniform1f(u.uT, reloj); gl.uniform1f(u.uF, lazo); gl.uniform1f(u.uK, 3 + l * 6); gl.uniform3fv(u.uA, A); gl.uniform3fv(u.uB, B);
     cuadro();
   }
-  const aura = Math.max(fus.mix * (1 - fus.dis * .8), a * a * .35 * visibles);
+  const aura = Math.max(fus.mix * (1 - fus.dis * .8) * (1 - masc.ocul), a * a * .35 * visibles);
   if (aura > .01) {
     const m = fus.rs * op.tamano * (1.25 + fus.brillo * .35);
     u = usar('aura', fus.rx, fus.ry, m, m, 0);
@@ -895,6 +1296,7 @@ function dibujar() {
   for (let i = 0; i < 2; i++) sprite(i, bl, manos[i].dis, .35 + a * .9 + clamp(manos[i].golpe, 0, 1) * 1.5);
   sprite(2, clamp(.75 - fus.mix, 0, 1) * .8, fus.dis, .75 + fus.brillo * 1.6 + clamp(fus.golpe, 0, 1) * 1.2 + .15 * Math.sin(reloj * 4));
 
+  dibujarTelas();
   if (pc) {
     gl.bindVertexArray(vaoP); gl.bindBuffer(gl.ARRAY_BUFFER, bufP);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, PG, 0, pc * 7);
@@ -940,7 +1342,7 @@ function bucle(ahora) {
 }
 
 /* ============================================================
-   9. Cámara, avisos y arranque
+   10. Cámara, avisos y arranque
    ============================================================ */
 let avisoHasta = 0, avisoFijo = false;
 function avisar(txt, ms = 0) {
@@ -957,7 +1359,9 @@ const usaRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 function alCuadroVideo() {
   const a = video.videoWidth / video.videoHeight;
   if (a && Math.abs(a - aspecto) > .001) { aspecto = a; porMedir = true; }     // p. ej. el celular giró
-  videoNuevo = true; tVideo = performance.now(); bombear();
+  videoNuevo = true; tVideo = performance.now(); bombear(cManos);
+  // Sin máscara la cara solo sirve para ubicar el pecho: basta mirarla de vez en cuando
+  if (masc.on || masc.p > 0 || tVideo - cCara.ultimo > 120) bombear(cCara);
 }
 const cicloVideo = () => { alCuadroVideo(); video.requestVideoFrameCallback(cicloVideo); };
 
@@ -980,13 +1384,18 @@ const ERRORES = {
 };
 
 let modelo = null;
-const pedirModelo = () => modelo ??= prepararDetector().catch(e => { modelo = null; throw e; });
+const pedirModelo = () => modelo ??= prepararDetector(cManos, MODELO, false).catch(e => { modelo = null; throw e; });
+
+let modeloCara = null;
+const pedirCara = () => modeloCara ??= prepararDetector(cCara, MODELO_CARA, true).catch(e => {
+  console.error(e); modeloCara = null; avisar('No se pudo cargar el detector de cara: la máscara no estará disponible.', 6000);
+});
 
 $('encender').addEventListener('click', async () => {
   $('encender').disabled = true;
   try { estado('Esperando el permiso de la cámara…'); await abrirCamara(); }
   catch (e) { estado(ERRORES[e.name] || 'No se pudo abrir la cámara: ' + e.message, true); $('encender').disabled = false; return; }
-  try { estado('Cargando el detector de manos (unos 20 MB la primera vez)…'); await pedirModelo(); }
+  try { estado('Cargando el detector de manos (unos 25 MB la primera vez)…'); await pedirModelo(); pedirCara(); }
   catch (e) {
     console.error(e); video.srcObject.getTracks().forEach(t => t.stop());
     estado('No se pudo descargar el detector de manos. Revisa tu conexión y vuelve a intentar.', true); $('encender').disabled = false; return;
@@ -1008,7 +1417,7 @@ if (matchMedia('(max-width:760px)').matches) alternarPanel();   // en celular ma
 try {
   if (!iniciarGL()) throw Error('WebGL2 no disponible');
   await Promise.all(ranuras.map(r => r.original()));
-  pedirModelo().catch(() => {});            // se adelanta la descarga mientras el usuario lee
+  pedirModelo().then(pedirCara, () => {});  // se adelanta la descarga mientras el usuario lee
 } catch (e) {
   console.error(e); $('encender').disabled = true;
   estado('Tu navegador no puede usar WebGL2. Prueba con Chrome, Edge, Firefox o Safari al día, con la aceleración por hardware activada.', true);
