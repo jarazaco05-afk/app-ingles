@@ -1,0 +1,1018 @@
+<!DOCTYPE html>
+<html lang="es-PE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fusión de manos</title>
+<style>
+:root{
+  --fondo:#101312; --panel:#171b1a; --linea:#2b3230; --texto:#eef1ec; --suave:#98a39e;
+  --izq:#35b4ff; --der:#ff7a2f; --fus:#ffe07a; --ancho:296px;
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--fondo);color:var(--texto);
+  font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--fus);outline-offset:2px}
+#app{display:flex;height:100%;height:100dvh}
+#escena{position:relative;flex:1;min-width:0;overflow:hidden;background:#000}
+#lienzo{position:absolute;inset:0;width:100%;height:100%;display:block}
+#puntos{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+/* El video solo alimenta a WebGL: tiene que existir en el DOM, pero no se ve */
+#video{position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+
+#medidor{position:absolute;left:14px;top:14px;padding:4px 9px;border-radius:6px;background:#0b0d0ccc;
+  color:var(--suave);font-size:12px;font-variant-numeric:tabular-nums}
+#medidor b{color:var(--texto);font-weight:600}
+#aviso{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);padding:9px 15px;border-radius:8px;
+  background:#0b0d0ce0;max-width:calc(100% - 32px);text-align:center;opacity:0;transition:opacity .3s;pointer-events:none}
+#aviso.ver{opacity:1}
+#alternar{position:absolute;right:14px;top:14px;min-height:36px;padding:6px 13px;border:1px solid var(--linea);
+  border-radius:8px;background:var(--panel);cursor:pointer}
+#alternar:hover{border-color:var(--suave)}
+
+#inicio{position:absolute;inset:0;display:grid;place-items:center;padding:64px 24px 24px;background:var(--fondo);overflow:auto}
+#inicio[hidden]{display:none}
+#inicio>div{max-width:430px;text-align:center}
+#trio{display:flex;justify-content:center;align-items:center;margin-bottom:22px}
+#trio img{width:92px;height:92px}
+#trio img:nth-child(2){width:132px;height:132px;margin:0 -6px}
+h1{font-size:30px;line-height:1.15;font-weight:700;letter-spacing:-.02em;margin-bottom:10px;text-wrap:balance}
+#inicio p{color:var(--suave);margin-bottom:20px;text-wrap:pretty}
+#encender{min-height:46px;padding:0 24px;border:0;border-radius:9px;background:var(--fus);color:#1b1708;
+  font-weight:650;cursor:pointer}
+#encender:hover{background:#ffeba6}
+#encender:disabled{opacity:.6;cursor:default}
+#inicio #estado{margin:16px 0 0;min-height:42px;font-size:13px}
+#estado.mal{color:#ffa48c}
+
+#panel{width:var(--ancho);flex:none;background:var(--panel);border-left:1px solid var(--linea);
+  overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:22px}
+.oculto #panel{display:none}
+h2{font-size:14px;font-weight:650;margin-bottom:10px}
+.ranura{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--linea);border-radius:10px;
+  position:relative}
+.ranura+.ranura{margin-top:8px}
+.ranura.encima{border-color:var(--c);background:#1f2523}
+.ranura label{display:flex;align-items:center;gap:12px;flex:1;min-width:0;cursor:pointer}
+.ranura .mini{width:54px;height:54px;flex:none;border-radius:7px;background:#0d100f center/contain no-repeat;
+  box-shadow:inset 0 -3px 0 var(--c)}
+.ranura b{display:block;font-weight:600}
+.ranura small{display:block;color:var(--suave);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ranura input{position:absolute;opacity:0;width:1px;height:1px}
+.ranura:focus-within{border-color:var(--c)}
+.quitar{flex:none;min-width:32px;height:32px;border:0;border-radius:6px;background:none;color:var(--suave);cursor:pointer;font-size:18px}
+.quitar:hover{background:#2a312f;color:var(--texto)}
+.quitar[hidden]{display:none}
+.ajuste{display:block}
+.ajuste+.ajuste{margin-top:14px}
+.ajuste span{display:flex;justify-content:space-between;gap:10px;margin-bottom:4px}
+.ajuste output{color:var(--suave);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:22px;accent-color:var(--fus);cursor:pointer;margin:0}
+select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);border-radius:8px;background:var(--fondo)}
+.casilla{display:flex;align-items:center;gap:10px;min-height:34px;cursor:pointer}
+.casilla input{width:17px;height:17px;accent-color:var(--fus);margin:0}
+
+@media (max-width:760px){
+  #app{flex-direction:column}
+  #panel{width:auto;max-height:46%;border-left:0;border-top:1px solid var(--linea)}
+}
+@media (prefers-reduced-motion:reduce){#aviso{transition:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="escena">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="lienzo"></canvas>
+    <canvas id="puntos" hidden></canvas>
+    <div id="medidor" hidden><b id="fps">0</b> fps, manos <b id="dps">0</b>/s</div>
+    <div id="aviso" role="status"></div>
+    <div id="inicio"><div>
+      <div id="trio"><img alt="" id="i0"><img alt="" id="i2"><img alt="" id="i1"></div>
+      <h1>Junta las manos y fusiona</h1>
+      <p>Cada mano lleva una imagen. Acércalas para fusionarlas, sepáralas para deshacer la fusión y chasquea los dedos para soltar el efecto.</p>
+      <button id="encender">Activar cámara</button>
+      <p id="estado" role="status">El video se procesa en tu navegador y no se envía a ningún lado.</p>
+    </div></div>
+    <button id="alternar" aria-expanded="true" aria-controls="panel">Ocultar panel</button>
+  </main>
+
+  <aside id="panel" aria-label="Ajustes">
+    <section>
+      <h2>Imágenes</h2>
+      <div id="ranuras"></div>
+    </section>
+    <section>
+      <h2>Comportamiento</h2>
+      <label class="ajuste"><span>Distancia de fusión <output></output></span>
+        <input type="range" id="umbral" min="0.8" max="3" step="0.05" value="1.6"></label>
+      <label class="ajuste"><span>Tamaño de imagen <output></output></span>
+        <input type="range" id="tamano" min="0.8" max="4" step="0.05" value="2.1"></label>
+      <label class="ajuste"><span>Suavizado <output></output></span>
+        <input type="range" id="suavizado" min="0" max="1" step="0.05" value="0.5"></label>
+    </section>
+    <section>
+      <h2>Chasquido</h2>
+      <label class="ajuste"><span>Efecto</span>
+        <select id="efecto">
+          <option value="onda">Onda expansiva</option>
+          <option value="polvo">Desintegrar y reaparecer</option>
+        </select></label>
+      <label class="ajuste"><span>Sensibilidad <output></output></span>
+        <input type="range" id="sensibilidad" min="0" max="1" step="0.05" value="0.5"></label>
+    </section>
+    <section>
+      <h2>Seguimiento</h2>
+      <label class="casilla"><input type="checkbox" id="girar" checked> Girar la imagen con la mano</label>
+      <label class="casilla"><input type="checkbox" id="invertir"> Intercambiar izquierda y derecha</label>
+      <label class="casilla"><input type="checkbox" id="esqueleto"> Mostrar puntos de la mano</label>
+    </section>
+  </aside>
+</div>
+
+<script type="module">
+/* ============================================================
+   Coordenadas: todo se calcula en "unidades de escena":
+   el alto del video mide 1, el origen está en el centro y X ya
+   va en espejo. Así los filtros no dependen del tamaño de ventana.
+   Índices: 0 = mano izquierda, 1 = mano derecha, 2 = fusión.
+   ============================================================ */
+const VERSION = '1.5.0';
+const CDNS = [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`,
+              `https://unpkg.com/@mediapipe/tasks-vision@${VERSION}`];
+const MODELO = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+const CFG = {
+  detAncho: 640,          // ancho del cuadro que va al detector
+  inicioAtraccion: 2.2,   // la atracción empieza a umbral × esto
+  histeresis: 1.3,        // la fusión se deshace a umbral × esto
+  graciaMano: 220,        // ms que una mano perdida sigue contando
+  graciaUna: 6000,        // ms de fusión viva si solo se ve una mano (manos juntas se tapan)
+  graciaNinguna: 1500,    // ms de fusión viva si no se ve ninguna
+  maxParticulas: 3200,
+  dprMax: 1.5,
+};
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const mezcla = (a, b, t) => a + (b - a) * t;
+const suave = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const expo = (dt, tau) => 1 - Math.exp(-dt / tau);   // lerp independiente de los FPS
+const azar = (a, b) => a + Math.random() * (b - a);
+const calmado = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+const video = $('video'), lienzo = $('lienzo'), puntos = $('puntos'), escena = $('escena');
+
+/* ---------- Ajustes ---------- */
+const op = {};
+const formatos = {
+  umbral: v => v.toFixed(2) + ' × mano', tamano: v => v.toFixed(2) + ' × mano',
+  suavizado: v => Math.round(v * 100) + ' %', sensibilidad: v => Math.round(v * 100) + ' %',
+};
+for (const id of ['umbral', 'tamano', 'suavizado', 'sensibilidad']) {
+  const el = $(id), sal = el.parentElement.querySelector('output');
+  const f = () => { op[id] = +el.value; sal.textContent = formatos[id](op[id]); };
+  el.addEventListener('input', f); f();
+}
+for (const id of ['girar', 'invertir', 'esqueleto']) {
+  const el = $(id), f = () => { op[id] = el.checked; };
+  el.addEventListener('change', f); f();
+}
+$('esqueleto').addEventListener('change', () => { puntos.hidden = !op.esqueleto; });
+$('invertir').addEventListener('change', () => intercambiarManos());
+$('efecto').addEventListener('change', e => { op.efecto = e.target.value; if (op.efecto === 'onda') for (const m of manos) m.ida = false; });
+op.efecto = $('efecto').value;
+puntos.hidden = !op.esqueleto;
+
+/* ============================================================
+   1. Detector. La misma función corre en un Web Worker (para no
+   frenar el dibujo) o, si el navegador no puede, en el hilo principal.
+   ============================================================ */
+function crearDetector() {
+  let lm = null, ultimo = 0;
+  return {
+    async iniciar({ cdns, modelo, modulo, ancho, alto }) {
+      let vision, base, error;
+      for (const c of cdns) {
+        try { vision = await import(c + '/vision_bundle.mjs'); base = c; break; } catch (e) { error = e; }
+      }
+      if (!vision) throw error;
+      const archivos = await vision.FilesetResolver.forVisionTasks(base + '/wasm', modulo);
+      for (const delegate of ['GPU', 'CPU']) {
+        try {
+          lm = await vision.HandLandmarker.createFromOptions(archivos, {
+            baseOptions: { modelAssetPath: modelo, delegate },
+            runningMode: 'VIDEO', numHands: 2,
+            minHandDetectionConfidence: .5, minHandPresenceConfidence: .5, minTrackingConfidence: .5,
+          });
+          // Calentamiento: compila shaders ahora y no en el primer cuadro real
+          const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(ancho, alto)
+            : Object.assign(document.createElement('canvas'), { width: ancho, height: alto });
+          c.getContext('2d').fillRect(0, 0, ancho, alto);
+          lm.detectForVideo(c, ultimo = 1);
+          return delegate;
+        } catch (e) { error = e; try { lm && lm.close(); } catch (_) {} lm = null; }
+      }
+      throw error;
+    },
+    // Salida: 128 números por mano = [esIzquierda, confianza, 21×(x,y,z) imagen, 21×(x,y,z) metros]
+    detectar(img, t) {
+      ultimo = Math.max(ultimo + 1, t);
+      const r = lm.detectForVideo(img, ultimo), n = Math.min(2, r.landmarks.length), out = new Float32Array(n * 128);
+      for (let h = 0; h < n; h++) {
+        const cat = r.handedness[h][0], a = r.landmarks[h], w = r.worldLandmarks[h];
+        let o = h * 128;
+        out[o++] = cat.categoryName === 'Left' ? 1 : 0; out[o++] = cat.score;
+        for (let i = 0; i < 21; i++) { out[o++] = a[i].x; out[o++] = a[i].y; out[o++] = a[i].z; }
+        for (let i = 0; i < 21; i++) { out[o++] = w[i].x; out[o++] = w[i].y; out[o++] = w[i].z; }
+      }
+      return out;
+    },
+  };
+}
+
+let detectar = null;       // (bitmap, t) => void; responde por alResultado
+let ocupado = false, pendiente = false, sinCrop = false;
+
+async function prepararDetector() {
+  const conf = { cdns: CDNS, modelo: MODELO, ancho: CFG.detAncho, alto: 360 };
+  try {
+    if (typeof OffscreenCanvas === 'undefined') throw Error('sin OffscreenCanvas');
+    const codigo = `const d=(${crearDetector})();
+      onmessage=async({data:m})=>{
+        if(m.conf){try{postMessage({listo:await d.iniciar(m.conf)})}catch(e){postMessage({error:String(e&&e.message||e)})}return}
+        try{const r=d.detectar(m.img,m.t);postMessage({r,t:m.t},[r.buffer])}catch(e){postMessage({r:new Float32Array(0),t:m.t})}
+        m.img.close()};`;
+    const abrir = url => new Promise((ok, mal) => {
+      const w = new Worker(url, { type: 'module' });
+      const falla = e => { w.terminate(); mal(e); };
+      w.onerror = e => falla(Error(e.message || 'el worker no arrancó'));
+      w.onmessage = ({ data }) => data.listo ? ok(w) : falla(Error(data.error));
+      w.postMessage({ conf: { ...conf, modulo: true } });
+    });
+    // Con doble clic (file://) Chrome rechaza los workers blob:, pero acepta data:
+    const w = await (location.protocol === 'file:' ? abrir('data:text/javascript,' + encodeURIComponent(codigo))
+      : abrir(URL.createObjectURL(new Blob([codigo], { type: 'text/javascript' }))));
+    w.onmessage = ({ data }) => alResultado(data.r, data.t);
+    detectar = (img, t) => w.postMessage({ img, t }, [img]);
+  } catch (e) {
+    console.warn('Detector en el hilo principal:', e);
+    const d = crearDetector();
+    await d.iniciar({ ...conf, modulo: false });
+    detectar = (img, t) => { let r; try { r = d.detectar(img, t); } catch (_) { r = new Float32Array(0); } img.close(); alResultado(r, t); };
+  }
+}
+
+/* Un solo cuadro en vuelo: si el detector está ocupado, se salta al más reciente */
+async function bombear() {
+  if (!detectar || video.readyState < 2) return;
+  if (ocupado) { pendiente = true; return; }
+  ocupado = true; pendiente = false;
+  const t = performance.now();
+  try {
+    const w = Math.min(CFG.detAncho, video.videoWidth), h = Math.round(w * video.videoHeight / video.videoWidth);
+    let img;
+    if (!sinCrop) try { img = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }); } catch (_) { sinCrop = true; }
+    if (!img) img = await createImageBitmap(video);
+    detectar(img, t);
+  } catch (_) { ocupado = false; }
+}
+
+/* ============================================================
+   2. Filtros y estado de cada mano
+   ============================================================ */
+class OneEuro {
+  constructor(corte, beta) { this.corte = corte; this.beta = beta; this.reset(); }
+  reset() { this.x = null; this.v = 0; }
+  static alfa(fc, dt) { const r = 2 * Math.PI * fc * dt; return r / (r + 1); }
+  paso(x, dt, k = 1) {
+    if (this.x === null) { this.x = x; return x; }
+    this.v += ((x - this.x) / dt - this.v) * OneEuro.alfa(4, dt);
+    this.x += (x - this.x) * OneEuro.alfa(this.corte * k + this.beta * Math.abs(this.v), dt);
+    return this.x;
+  }
+}
+
+/* Chasquido: pulgar[4] y medio[12] en contacto, luego separación brusca.
+   En un chasquido real el medio cae hacia la palma; si solo se abre la mano,
+   se aleja de la muñeca. Eso descarta los falsos positivos más comunes. */
+class Chasquido {
+  constructor() { this.reset(); this.bloqueo = 0; }
+  reset() { this.desde = 0; this.ultimo = 0; this.d = 0; this.m = 0; this.espera = 0; }
+  paso(t, d, m, sens) {
+    if (this.espera) {                                  // ya se soltó rápido: ¿el medio cae a la palma?
+      if (m < this.m - mezcla(.22, .06, sens)) { this.reset(); this.bloqueo = t + 600; return true; }
+      if (t > this.espera) this.reset();
+      return false;
+    }
+    const contacto = mezcla(.28, .44, sens), suelta = mezcla(.62, .42, sens), vel = mezcla(3, 1.4, sens);
+    if (d < contacto) {
+      if (!this.desde) this.desde = t;
+      this.ultimo = t; this.d = d; this.m = m;
+      return false;
+    }
+    if (!this.desde) return false;
+    const dt = t - this.ultimo;
+    if (dt > 180) { this.reset(); return false; }
+    if (d < suelta) return false;                       // todavía separándose
+    if (this.ultimo - this.desde < 60 || (d - this.d) / (dt / 1000) < vel || t < this.bloqueo) { this.reset(); return false; }
+    this.espera = t + 110;
+    return this.paso(t, d, m, sens);
+  }
+}
+
+/* Cuánto se espera antes de dar una mano por perdida. En equipos lentos cada
+   lectura tarda más, así que la espera crece con el ritmo real del detector. */
+let gracia = CFG.graciaMano, tResultado = 0, ritmo = 33;
+function medirRitmo(t) {
+  const ahora = performance.now();
+  if (tResultado) ritmo += (clamp(ahora - tResultado + (ahora - t), 0, 800) - ritmo) * .15;
+  tResultado = ahora; gracia = Math.max(CFG.graciaMano, ritmo * 1.6);
+}
+
+class Mano {
+  constructor() {
+    this.fx = new OneEuro(1.6, 14); this.fy = new OneEuro(1.6, 14);
+    this.fs = new OneEuro(1.2, 6); this.fc = new OneEuro(1.2, 2); this.fn = new OneEuro(1.2, 2);
+    this.snap = new Chasquido();
+    this.visto = -1e9; this.t = 0; this.erradas = 0;
+    this.x = this.y = this.s = this.a = 0;            // filtrado (ritmo de cámara)
+    this.rx = this.ry = this.rs = this.ra = 0;        // dibujado (ritmo de pantalla)
+    this.presencia = 0; this.golpe = 0; this.vgolpe = 0; // resorte de escala del chasquido
+    this.ida = false; this.dis = 0;                    // desintegración
+    this.lm = new Float32Array(42);
+  }
+  viva(t) { return t - this.visto < gracia; }
+}
+const manos = [new Mano(), new Mano()];
+function intercambiarManos() { manos.reverse(); manos[0].erradas = manos[1].erradas = 0; }
+
+/* Lectura cruda de una detección */
+const det = [0, 1].map(() => ({ izq: 0, conf: 0, x: 0, y: 0, s: 0, c: 1, n: 0, d: 0, m: 0, lm: new Float32Array(42) }));
+const PALMA = [0, 5, 9, 13, 17], PESO = [.2, .2, .25, .2, .15];
+let aspecto = 16 / 9;
+
+function leer(r, o, D) {
+  D.izq = r[o] ? 1 : 0; D.conf = r[o + 1];
+  const L = o + 2, W = o + 65;
+  for (let i = 0; i < 21; i++) {
+    D.lm[i * 2] = (.5 - r[L + i * 3]) * aspecto; D.lm[i * 2 + 1] = r[L + i * 3 + 1] - .5;
+  }
+  D.x = D.y = 0;
+  for (let k = 0; k < 5; k++) { D.x += D.lm[PALMA[k] * 2] * PESO[k]; D.y += D.lm[PALMA[k] * 2 + 1] * PESO[k]; }
+  const dx = D.lm[18] - D.lm[0], dy = D.lm[19] - D.lm[1];
+  D.s = Math.hypot(dx, dy) || 1e-3;                    // muñeca[0] → nudillo medio[9]
+  D.c = -dy / D.s; D.n = dx / D.s;                      // coseno y seno del giro (0 = dedos arriba)
+  const dist = (a, b) => Math.hypot(r[W + a * 3] - r[W + b * 3], r[W + a * 3 + 1] - r[W + b * 3 + 1], r[W + a * 3 + 2] - r[W + b * 3 + 2]);
+  const p = dist(0, 9) || 1e-3;
+  D.d = dist(4, 12) / p; D.m = dist(12, 0) / p;
+}
+
+/* Costo de asignar una detección a una mano: cercanía + etiqueta izquierda/derecha */
+function costo(D, i, t) {
+  const m = manos[i], esperado = i === 0 ? 1 : 0;
+  const mal = (D.izq ^ (op.invertir ? 1 : 0)) !== esperado;
+  return (mal ? .35 + (m.viva(t) ? 0 : .5) : 0) + (m.viva(t) ? Math.min(3, Math.hypot(D.x - m.x, D.y - m.y) / D.s) : .8);
+}
+
+function actualizarMano(i, D, t) {
+  const m = manos[i], nueva = t - m.visto > gracia * 1.8;
+  if (nueva) { for (const f of [m.fx, m.fy, m.fs, m.fc, m.fn]) f.reset(); m.snap.reset(); m.erradas = 0; }
+  const dt = clamp((t - m.t) / 1000, .004, .5), k = mezcla(2.6, .4, op.suavizado);
+  m.t = m.visto = t;
+  m.x = m.fx.paso(D.x, dt, k); m.y = m.fy.paso(D.y, dt, k); m.s = m.fs.paso(D.s, dt, k);
+  m.a = Math.atan2(m.fn.paso(D.n, dt, k), m.fc.paso(D.c, dt, k));
+  if (nueva && m.presencia < .05) { m.rx = m.x; m.ry = m.y; m.rs = m.s; m.ra = m.a; }
+  m.lm.set(D.lm);
+  // Etiqueta equivocada de forma sostenida (p. ej. entró de canto): se corrige
+  const mal = (D.izq ^ (op.invertir ? 1 : 0)) !== (i === 0 ? 1 : 0);
+  m.erradas = mal && D.conf > .8 ? m.erradas + 1 : Math.max(0, m.erradas - 2);
+  if (m.snap.paso(t, D.d, D.m, op.sensibilidad) && D.s > .05 && t - fus.cambio > 500) alChasquear(i);
+}
+
+let detCuenta = 0, ultimaMano = 0;
+function alResultado(r, t) {
+  ocupado = false; detCuenta++; medirRitmo(t);
+  let n = r.length / 128;
+  for (let h = 0; h < n; h++) leer(r, h * 128, det[h]);
+  // La misma mano detectada dos veces
+  if (n === 2 && det[0].izq === det[1].izq && Math.hypot(det[0].x - det[1].x, det[0].y - det[1].y) < .35 * det[0].s) {
+    if (det[1].conf > det[0].conf) det.reverse();
+    n = 1;
+  }
+  if (n === 2) {
+    const recto = costo(det[0], 0, t) + costo(det[1], 1, t), cruzado = costo(det[0], 1, t) + costo(det[1], 0, t);
+    const q = recto <= cruzado ? 0 : 1;
+    actualizarMano(q, det[0], t); actualizarMano(1 - q, det[1], t);
+  } else if (n === 1) {
+    actualizarMano(costo(det[0], 0, t) <= costo(det[0], 1, t) ? 0 : 1, det[0], t);
+  }
+  if (n) ultimaMano = t;
+  if (!fus.activa && fus.atraccion < .2) {
+    const [a, b] = manos;
+    if (Math.max(a.erradas, b.erradas) > 10 && (a.erradas > 6 || !a.viva(t)) && (b.erradas > 6 || !b.viva(t))) intercambiarManos();
+  }
+  evaluarFusion(t);
+  if (op.esqueleto) dibujarPuntos(t);
+  if (pendiente) bombear();
+}
+
+/* ============================================================
+   3. Fusión
+   ============================================================ */
+const fus = {
+  activa: false, cambio: -1e9, x: 0, y: 0, s: .2, rx: 0, ry: 0, rs: .2,
+  cerca: 0, atraccion: 0, mix: 0, esc: 0, vesc: 0, brillo: 0, dis: 0, golpe: 0, vgolpe: 0,
+  dist: 9, vdist: 0, tAmbas: -1e9, off: [[0, 0], [0, 0]],
+};
+
+function evaluarFusion(t) {
+  const [a, b] = manos, va = a.viva(t), vb = b.viva(t);
+  if (va && vb) {
+    const s = (a.s + b.s) / 2, d = Math.hypot(a.x - b.x, a.y - b.y) / s;
+    const dt = (t - fus.tAmbas) / 1000;
+    fus.vdist = dt < gracia * .0015 && dt > 0 ? mezcla(fus.vdist, (d - fus.dist) / dt, .5) : 0;
+    fus.dist = d; fus.tAmbas = t;
+    fus.x = (a.x + b.x) / 2; fus.y = (a.y + b.y) / 2; fus.s = s;
+    fus.off[0][0] = fus.x - a.x; fus.off[0][1] = fus.y - a.y;
+    fus.off[1][0] = fus.x - b.x; fus.off[1][1] = fus.y - b.y;
+    fus.cerca = 1 - suave(op.umbral, op.umbral * CFG.inicioAtraccion, d);
+    if (!fus.activa && d < op.umbral) cambiarFusion(true, t);
+    else if (fus.activa && d > op.umbral * CFG.histeresis) cambiarFusion(false, t);
+    return;
+  }
+  // Manos muy juntas: el detector suele perder una. No es una separación.
+  if (fus.activa) {
+    if (va || vb) { const i = va ? 0 : 1; fus.x = manos[i].x + fus.off[i][0]; fus.y = manos[i].y + fus.off[i][1]; }
+    if (t - fus.tAmbas > (va || vb ? CFG.graciaUna : CFG.graciaNinguna)) cambiarFusion(false, t);
+  } else if (t - fus.tAmbas < gracia * 2 && fus.dist < op.umbral * 1.3 && fus.vdist < -.6) cambiarFusion(true, t);
+  else fus.cerca = 0;
+}
+
+function cambiarFusion(si, t) {
+  fus.activa = si; fus.cambio = t;
+  if (si) {
+    fus.brillo = 1; fus.vesc = 5;
+    onda(fus.x, fus.y, .5);
+    estallar(2, 130, .9); chispas(fus.x, fus.y, 90, 1.5);
+  } else {
+    fus.cerca = 0;
+    onda(fus.x, fus.y, .28);
+    if (fus.mix > .4) { estallar(2, 170, .8); }
+    for (const m of manos) m.vgolpe += 3;
+  }
+}
+
+/* ============================================================
+   4. Efecto del chasquido
+   ============================================================ */
+let destello = 0;
+function alChasquear(i) {
+  const enFusion = fus.activa, idx = enFusion ? 2 : i, S = spr[idx];
+  const x = enFusion ? fus.rx : manos[i].rx, y = enFusion ? fus.ry : manos[i].ry;
+  onda(x, y, 1);
+  destello = calmado ? 0 : .5;
+  chispas(x, y, 150, 2.1);
+  if (op.efecto === 'polvo') {
+    const irse = enFusion ? !(manos[0].ida && manos[1].ida) : !manos[i].ida;
+    if (enFusion) manos[0].ida = manos[1].ida = irse; else manos[i].ida = irse;
+    if (irse) estallar(idx, 650, .55); else reunir(idx, 520);
+  } else {
+    estallar(idx, 260, 1.5);
+    if (enFusion) fus.vgolpe += 9; else manos[i].vgolpe += 9;
+  }
+}
+
+const ondas = Array.from({ length: 4 }, () => ({ x: 0, y: 0, t: 9, f: 0 }));
+let ondaSig = 0;
+function onda(x, y, f) { const o = ondas[ondaSig++ % 4]; o.x = x; o.y = y; o.t = 0; o.f = f * (calmado ? .3 : 1); }
+
+/* ============================================================
+   5. Partículas: arreglo plano, sin crear objetos por cuadro
+   ============================================================ */
+const PN = 14, P = new Float32Array(CFG.maxParticulas * PN), PG = new Float32Array(CFG.maxParticulas * 7);
+let pc = 0;
+// modo: 0 libre, 1 atraída al punto medio, 2 vuelve a su lugar en la imagen
+function particula(x, y, vx, vy, vida, tam, r, g, b, modo = 0, u = 0, v = 0, due = 0) {
+  if (pc >= CFG.maxParticulas) return;
+  const o = pc++ * PN;
+  P[o] = x; P[o + 1] = y; P[o + 2] = vx; P[o + 3] = vy; P[o + 4] = vida; P[o + 5] = vida; P[o + 6] = tam;
+  P[o + 7] = r; P[o + 8] = g; P[o + 9] = b; P[o + 10] = modo; P[o + 11] = u; P[o + 12] = v; P[o + 13] = due;
+}
+/* Estado dibujado de cada imagen, para sacar partículas de sus píxeles reales */
+const spr = [0, 1, 2].map(() => ({ x: 0, y: 0, t: 0, a: 0, alfa: 0 }));
+const pt = { x: 0, y: 0 };
+function enSprite(S, u, v) {
+  const c = Math.cos(S.a), s = Math.sin(S.a), lx = u * S.t, ly = v * S.t;
+  pt.x = S.x + lx * c - ly * s; pt.y = S.y + lx * s + ly * c;
+}
+function dePixel(i, f) {
+  const I = imgs[i]; if (!I || !I.n) return;
+  const k = (Math.random() * I.n | 0) * 5, M = I.muestras;
+  enSprite(spr[i], M[k], M[k + 1]);
+  f(pt.x, pt.y, M[k + 2], M[k + 3], M[k + 4], M[k], M[k + 1]);
+}
+function estallar(i, n, fuerza) {
+  const S = spr[i];
+  for (let k = 0; k < n; k++) dePixel(i, (x, y, r, g, b) => {
+    const dx = x - S.x, dy = y - S.y, d = Math.hypot(dx, dy) || 1e-3, v = fuerza * azar(.25, 1);
+    particula(x, y, dx / d * v + azar(-.12, .12), dy / d * v + azar(-.2, .05), azar(.45, 1.25), azar(.006, .016), r, g, b);
+  });
+}
+function reunir(i, n) {
+  const S = spr[i];
+  for (let k = 0; k < n; k++) dePixel(i, (x, y, r, g, b, u, v) => {
+    const a = azar(0, 6.283), d = S.t * azar(.7, 1.6);
+    particula(S.x + Math.cos(a) * d, S.y + Math.sin(a) * d, 0, 0, azar(.5, .95), azar(.006, .013), r, g, b, 2, u, v, i);
+  });
+}
+function chispas(x, y, n, fuerza) {
+  for (let k = 0; k < n; k++) {
+    const a = azar(0, 6.283), v = fuerza * azar(.3, 1), c = imgs[k & 1] ? imgs[k & 1].tono : [1, 1, 1];
+    particula(x, y, Math.cos(a) * v, Math.sin(a) * v, azar(.25, .7), azar(.004, .009),
+      mezcla(c[0], 1, .45), mezcla(c[1], 1, .45), mezcla(c[2], 1, .45));
+  }
+}
+const deuda = [0, 0, 0];
+function emitir(i, porSeg, dt, f) { deuda[i] += porSeg * dt; while (deuda[i] >= 1) { deuda[i]--; dePixel(i, f); } }
+
+function moverParticulas(dt) {
+  const roce = Math.exp(-2.6 * dt), S = vista.S;
+  for (let i = 0; i < pc;) {
+    const o = i * PN, modo = P[o + 10];
+    if ((P[o + 4] -= dt) <= 0) { pc--; P.copyWithin(o, pc * PN, pc * PN + PN); continue; }
+    const q = P[o + 4] / P[o + 5];
+    if (modo === 2) {
+      enSprite(spr[P[o + 13]], P[o + 11], P[o + 12]);
+      const k = expo(dt, mezcla(.03, .22, q));
+      P[o] += (pt.x - P[o]) * k; P[o + 1] += (pt.y - P[o + 1]) * k;
+    } else {
+      if (modo === 1) {
+        const dx = fus.rx - P[o], dy = fus.ry - P[o + 1], d = Math.hypot(dx, dy) || 1e-3;
+        if (d < .025) P[o + 4] = Math.min(P[o + 4], .06);
+        P[o + 2] += (dx / d * 5 - dy / d * 2.4) * dt; P[o + 3] += (dy / d * 5 + dx / d * 2.4) * dt;
+      } else P[o + 3] += .25 * dt;
+      P[o + 2] *= roce; P[o + 3] *= roce;
+      P[o] += P[o + 2] * dt; P[o + 1] += P[o + 3] * dt;
+    }
+    const g = i * 7, al = Math.min(1, q * 2.2) * Math.min(1, (P[o + 5] - P[o + 4]) * 14);
+    PG[g] = P[o]; PG[g + 1] = P[o + 1]; PG[g + 2] = P[o + 6] * S * (.45 + .55 * q);
+    PG[g + 3] = P[o + 7]; PG[g + 4] = P[o + 8]; PG[g + 5] = P[o + 9]; PG[g + 6] = al;
+    i++;
+  }
+}
+
+/* ============================================================
+   6. Imágenes: placeholders SVG y archivos del usuario
+   ============================================================ */
+const estrella = (() => { let p = ''; for (let i = 0; i < 32; i++) { const a = i * Math.PI / 16, r = i % 2 ? 196 : (i % 4 ? 226 : 252); p += `${(256 + r * Math.sin(a)).toFixed(1)},${(256 - r * Math.cos(a)).toFixed(1)} `; } return p; })();
+const svg = c => `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">${c}</svg>`;
+const DIBUJOS = [
+  svg(`<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b6f3ff"/><stop offset=".45" stop-color="#2ea6ff"/><stop offset="1" stop-color="#0b3fc4"/></linearGradient>
+    <clipPath id="c"><path d="M256 26C256 26 92 210 92 322a164 164 0 0 0 328 0C420 210 256 26 256 26Z"/></clipPath></defs>
+    <g clip-path="url(#c)"><path fill="url(#a)" d="M0 0h512v512H0z"/>
+    <path fill="#0a4fd8" opacity=".55" d="M60 330q49-44 98 0t98 0 98 0 98 0v190H60z"/>
+    <path fill="#7fe6ff" opacity=".6" d="M36 392q49-40 98 0t98 0 98 0 98 0 98 0v130H36z"/>
+    <path fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round" d="M150 322c0-48 28-96 58-138"/></g>
+    <path fill="none" stroke="#fff" stroke-width="15" stroke-linejoin="round" d="M256 26C256 26 92 210 92 322a164 164 0 0 0 328 0C420 210 256 26 256 26Z"/>`),
+  svg(`<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffcf3f"/><stop offset=".5" stop-color="#ff6a1f"/><stop offset="1" stop-color="#c81e1e"/></linearGradient></defs>
+    <path fill="url(#a)" stroke="#fff" stroke-width="15" stroke-linejoin="round" d="M282 24c18 104 142 168 142 302a168 162 0 0 1-336 0c0-78 46-112 66-178 30 24 44 52 48 84 54-48 90-118 80-208Z"/>
+    <path fill="#ffd84d" d="M270 226c10 58 80 88 80 164a92 88 0 0 1-184 0c0-44 28-62 38-98 18 12 28 26 30 44 28-28 42-64 36-110Z"/>
+    <path fill="#fff7d1" d="M262 346c6 28 38 42 38 80a42 42 0 0 1-84 0c0-32 40-44 46-80Z"/>`),
+  svg(`<defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8eeaff"/><stop offset="1" stop-color="#0d58e0"/></linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb52e"/><stop offset="1" stop-color="#e0301e"/></linearGradient></defs>
+    <polygon fill="#ffe27a" stroke="#fff" stroke-width="10" stroke-linejoin="round" points="${estrella}"/>
+    <circle cx="256" cy="256" r="158" fill="url(#b)"/>
+    <path fill="url(#a)" d="M256 98a158 158 0 0 0 0 316 79 79 0 0 0 0-158 79 79 0 0 1 0-158Z"/>
+    <circle cx="256" cy="177" r="26" fill="#fff7d1"/><circle cx="256" cy="335" r="26" fill="#fff7d1"/>
+    <circle cx="256" cy="256" r="158" fill="none" stroke="#fff" stroke-width="13"/>`),
+].map(s => 'data:image/svg+xml,' + encodeURIComponent(s));
+const NOMBRES = ['Mano izquierda', 'Mano derecha', 'Fusión'], COLORES = ['--izq', '--der', '--fus'];
+const TEX = 1024, DENTRO = .66;                 // margen transparente para el brillo y el difuminado
+const imgs = [null, null, null];                // {lienzo, muestras, n, tono, tex}
+
+function procesar(i, fuente, w, h) {
+  const c = document.createElement('canvas'); c.width = c.height = TEX;
+  const g = c.getContext('2d'), k = TEX * DENTRO / Math.max(w, h), dw = w * k, dh = h * k, x = (TEX - dw) / 2, y = (TEX - dh) / 2;
+  const m = document.createElement('canvas'); m.width = m.height = 96;
+  const mg = m.getContext('2d', { willReadFrequently: true });
+  mg.drawImage(fuente, 0, 0, 96, 96);
+  const px = mg.getImageData(0, 0, 96, 96).data;
+  let opaca = true;
+  for (let j = 3; j < px.length; j += 4) if (px[j] < 250) { opaca = false; break; }
+  if (opaca && g.roundRect) { g.beginPath(); g.roundRect(x, y, dw, dh, Math.min(dw, dh) * .08); g.clip(); }  // JPG: esquinas suaves
+  g.imageSmoothingQuality = 'high'; g.drawImage(fuente, x, y, dw, dh);
+  const M = [], mayor = Math.max(w, h); let R = 0, G = 0, B = 0, T = 1e-4;
+  for (let j = 0; j < 96 * 96; j++) {
+    if (px[j * 4 + 3] < 120) continue;
+    const r = px[j * 4] / 255, gg = px[j * 4 + 1] / 255, b = px[j * 4 + 2] / 255;
+    M.push(((j % 96 + .5) / 96 - .5) * w / mayor, (((j / 96 | 0) + .5) / 96 - .5) * h / mayor, r, gg, b);
+    const sat = Math.max(r, gg, b) - Math.min(r, gg, b) + .02; R += r * sat; G += gg * sat; B += b * sat; T += sat;
+  }
+  const pico = Math.max(R, G, B, 1e-4) / T, tono = [R / T / pico, G / T / pico, B / T / pico];
+  const previa = imgs[i];
+  imgs[i] = { lienzo: c, muestras: new Float32Array(M), n: M.length / 5, tono, tex: previa ? previa.tex : null };
+  subirTextura(imgs[i]);
+}
+async function cargarUrl(i, url) {
+  const im = new Image(); im.src = url; await im.decode();
+  procesar(i, im, im.naturalWidth || 512, im.naturalHeight || 512);
+}
+
+const ranuras = NOMBRES.map((nombre, i) => {
+  const d = document.createElement('div'); d.className = 'ranura'; d.style.setProperty('--c', `var(${COLORES[i]})`);
+  d.innerHTML = `<label><span class="mini"></span><span style="min-width:0"><b>${nombre}</b><small></small></span>
+    <input type="file" accept="image/png,image/jpeg,image/webp"></label>
+    <button class="quitar" hidden aria-label="Volver a la imagen original de ${nombre}" title="Volver a la original">×</button>`;
+  $('ranuras').append(d);
+  const mini = d.querySelector('.mini'), txt = d.querySelector('small'), inp = d.querySelector('input'), x = d.querySelector('.quitar');
+  let url = null, pedido = 0;
+  const original = () => {
+    pedido++;
+    if (url) URL.revokeObjectURL(url); url = null;
+    mini.style.backgroundImage = `url("${DIBUJOS[i]}")`; txt.textContent = 'Subir PNG o JPG'; x.hidden = true; inp.value = '';
+    return cargarUrl(i, DIBUJOS[i]);
+  };
+  const subir = async f => {
+    if (!f) return;
+    const n = ++pedido, u = URL.createObjectURL(f);
+    try {
+      const im = new Image(); im.src = u; await im.decode();
+      if (n !== pedido) { URL.revokeObjectURL(u); return; }
+      procesar(i, im, im.naturalWidth || 512, im.naturalHeight || 512);
+      if (url) URL.revokeObjectURL(url); url = u;
+      mini.style.backgroundImage = `url("${u}")`; txt.textContent = f.name; x.hidden = false;
+    } catch (_) { URL.revokeObjectURL(u); avisar(`No se pudo abrir "${f.name}". Usa un PNG o JPG.`, 4000); }
+    inp.value = '';
+  };
+  inp.addEventListener('change', () => subir(inp.files[0]));
+  x.addEventListener('click', original);
+  d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('encima'); });
+  d.addEventListener('dragleave', () => d.classList.remove('encima'));
+  d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('encima'); subir(e.dataTransfer.files[0]); });
+  $('i' + i).src = DIBUJOS[i];
+  return { original };
+});
+// Soltar una imagen fuera de las ranuras no debe sacar al usuario de la página
+for (const ev of ['dragover', 'drop']) addEventListener(ev, e => e.preventDefault());
+
+/* ============================================================
+   7. WebGL2
+   ============================================================ */
+const VS_QUAD = `#version 300 es
+in vec2 p; uniform vec4 uCaja; uniform vec2 uGiro, uEsc; out vec2 q;
+void main(){ q=p; vec2 l=p*uCaja.zw; l=vec2(l.x*uGiro.x-l.y*uGiro.y, l.x*uGiro.y+l.y*uGiro.x);
+  gl_Position=vec4((uCaja.xy+l)*uEsc,0,1); }`;
+const RUIDO = `
+float h(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float r(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }`;
+const FS = {
+  video: `#version 300 es
+precision highp float; in vec2 q; out vec4 o; uniform sampler2D t; uniform vec2 uMitad; uniform float uAsp,uOsc,uDest; uniform vec4 uOndas[4];
+void main(){ vec2 e=q*uMitad, s=vec2(0); float luz=0.;
+  for(int i=0;i<4;i++){ vec4 w=uOndas[i]; if(w.w<=0.) continue;
+    vec2 d=e-w.xy; float l=length(d)+1e-4, x=(l-w.z)/.09, a=exp(-x*x)*w.w; s-=d/l*a*.07; luz+=a*.22; }
+  vec2 a=e+s, u=vec2(.5-a.x/uAsp,.5+a.y), k=vec2(-s.x/uAsp,s.y)*.35;
+  vec3 c=vec3(texture(t,u+k).r,texture(t,u).g,texture(t,u-k).b);
+  c*=uOsc*(1.-.22*dot(q,q)*.5); o=vec4(c+luz+uDest,1); }`,
+  sprite: `#version 300 es
+precision highp float; in vec2 q; out vec4 o; uniform sampler2D t; uniform float uAlfa,uBlur,uDis,uBrillo; uniform vec3 uTono;${RUIDO}
+void main(){ vec2 u=q*.5+.5; vec4 c;
+  if(uBlur<.02) c=texture(t,u);
+  else { float l=uBlur*4.6, d=exp2(l)/1024.*1.1; c=textureLod(t,u,l)*.25;
+    for(int i=0;i<8;i++){ float a=float(i)*.7854; c+=textureLod(t,u+vec2(cos(a),sin(a))*d*(i%2==0?1.:.6),l)*.09375; } }
+  float n=r(u*26.)*.6+r(u*61.)*.4, lim=uDis*1.3-.15, m=uDis>.001?smoothstep(lim,lim+.1,n):1.;
+  float borde=uDis>.001?smoothstep(lim+.24,lim+.06,n)*m:0.;
+  c.rgb=mix(c.rgb,(uTono*.6+.6)*c.a,borde*.8); c*=m;
+  float g=0.; if(uBrillo>.01){ for(int i=0;i<6;i++){ float a=float(i)*1.0472+.4; g+=textureLod(t,u+vec2(cos(a),sin(a))*.055,5.4).a; }
+    g=g/6.*uBrillo*(1.-uDis)*smoothstep(1.,.72,max(abs(q.x),abs(q.y))); }
+  o=(c+vec4(uTono*g,g*.25)*(1.-c.a*.75))*uAlfa; }`,
+  aura: `#version 300 es
+precision highp float; in vec2 q; out vec4 o; uniform float uT,uF,uP; uniform vec3 uA,uB;${RUIDO}
+void main(){ float d=length(q); if(d>1.) discard; vec2 n=q/(d+1e-4);
+  float w=uT*.7, rayo=r(n*3.+vec2(w,-w))*r(n*7.-vec2(w*1.6,d*3.-uT*2.));
+  float cuerpo=exp(-d*3.2)*.75, picos=pow(rayo,1.4)*2.6*smoothstep(1.,.3,d)*smoothstep(.12,.4,d);
+  float rad=.56+.03*sin(uT*3.), aro=exp(-pow((d-rad-.05*(r(n*4.+uT)-.5))/.018,2.))*(.35+.65*r(n*2.5+uT*1.3));
+  float gol=exp(-pow((d-(1.-uP)*.95)/.05,2.))*uP;
+  vec3 c=mix(uA,uB,smoothstep(-.5,.5,n.x*cos(uT)+n.y*sin(uT)));
+  float i=(cuerpo+picos+aro+gol*1.5)*uF*smoothstep(1.,.8,d);
+  o=vec4(mix(c,vec3(1),clamp(aro*.5+gol*.6+cuerpo*.4,0.,1.))*i,min(i*.35,.6)); }`,
+  rayo: `#version 300 es
+precision highp float; in vec2 q; out vec4 o; uniform float uT,uF,uK; uniform vec3 uA,uB;${RUIDO}
+void main(){ float x=q.x*.5+.5, v=0.; float amp=.55*(1.-q.x*q.x);
+  for(int i=0;i<3;i++){ float k=float(i); float y=((r(vec2(x*uK+k*9.,uT*7.+k*4.))-.5)+(r(vec2(x*uK*3.+k*5.,uT*13.))-.5)*.45)*amp;
+    v+=.022/(abs(q.y-y)+.012)*(.45+.55*r(vec2(uT*9.,k*7.))); }
+  v*=smoothstep(1.,.86,abs(q.x))*smoothstep(1.,.5,abs(q.y))*uF; v=min(v,1.6);
+  vec3 c=mix(uA,uB,x); o=vec4(mix(c,vec3(1),clamp(v*.6,0.,.85))*v*.8,v*.25); }`,
+  punto: `#version 300 es
+precision mediump float; in vec4 c; out vec4 o;
+void main(){ float d=length(gl_PointCoord-.5)*2.; float a=smoothstep(1.,.15,d)*c.a; o=vec4((c.rgb+smoothstep(.45,0.,d)*.25)*a,a*.55); }`,
+};
+const VS_PUNTO = `#version 300 es
+in vec2 p; in float t; in vec4 k; uniform vec2 uEsc; out vec4 c;
+void main(){ gl_Position=vec4(p*uEsc,0,1); gl_PointSize=max(t,1.5); c=k; }`;
+
+let gl = null, prog = {}, vaoQ, vaoP, bufP, texVideo, videoTam = '';
+const vista = { W: 1, H: 1, S: 1, ex: 1, ey: 1 };   // S = píxeles de lienzo por unidad
+
+function compilar(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(p, o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error(gl.getShaderInfoLog(o));
+  }
+  gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
+  const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name.replace('[0]', ''); u[a] = gl.getUniformLocation(p, a); }
+  return { p, u };
+}
+function iniciarGL() {
+  gl = lienzo.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  if (!gl) return false;
+  for (const k of ['video', 'sprite', 'aura', 'rayo']) prog[k] = compilar(VS_QUAD, FS[k]);
+  prog.punto = compilar(VS_PUNTO, FS.punto);
+  vaoQ = gl.createVertexArray(); gl.bindVertexArray(vaoQ);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  vaoP = gl.createVertexArray(); gl.bindVertexArray(vaoP);
+  bufP = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufP); gl.bufferData(gl.ARRAY_BUFFER, PG.byteLength, gl.DYNAMIC_DRAW);
+  let o = 0;
+  for (const [n, c] of [['p', 2], ['t', 1], ['k', 4]]) {
+    const l = gl.getAttribLocation(prog.punto.p, n);
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, c, gl.FLOAT, false, 28, o); o += c * 4;
+  }
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);     // alfa premultiplicado
+  texVideo = gl.createTexture(); videoTam = '';
+  gl.bindTexture(gl.TEXTURE_2D, texVideo);
+  for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
+  for (const I of imgs) if (I) { I.tex = null; subirTextura(I); }
+  return true;
+}
+function subirTextura(I) {
+  if (!gl || gl.isContextLost()) return;
+  I.tex = I.tex || gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, I.tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, I.lienzo);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
+}
+lienzo.addEventListener('webglcontextlost', e => e.preventDefault());
+lienzo.addEventListener('webglcontextrestored', () => { iniciarGL(); videoNuevo = true; });
+
+// Cambiar el tamaño borra el lienzo: se hace justo antes de dibujar para no mostrar un cuadro negro
+let calidad = 1, cajaW = 1, cajaH = 1, porMedir = true;
+function medir() {
+  const d = Math.min(devicePixelRatio || 1, CFG.dprMax) * calidad;
+  const w = Math.max(1, Math.round(cajaW * d)), h = Math.max(1, Math.round(cajaH * d));
+  if (lienzo.width !== w || lienzo.height !== h) { lienzo.width = w; lienzo.height = h; }
+  vista.W = w; vista.H = h; vista.S = Math.max(w / aspecto, h);          // como object-fit: cover
+  vista.ex = 2 * vista.S / w; vista.ey = -2 * vista.S / h;
+  puntos.width = cajaW; puntos.height = cajaH;
+}
+new ResizeObserver(([e]) => { cajaW = e.contentRect.width; cajaH = e.contentRect.height; porMedir = true; }).observe(escena);
+
+function usar(k, x, y, mw, mh, ang) {
+  const { p, u } = prog[k];
+  gl.useProgram(p); gl.uniform4f(u.uCaja, x, y, mw, mh); gl.uniform2f(u.uGiro, Math.cos(ang), Math.sin(ang)); gl.uniform2f(u.uEsc, vista.ex, vista.ey);
+  return u;
+}
+const cuadro = () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+function sprite(i, blur, dis, brillo) {
+  const S = spr[i], I = imgs[i];
+  if (!I || !I.tex || S.alfa < .004 || S.t < .001 || dis > .995) return;
+  const m = S.t / DENTRO / 2, u = usar('sprite', S.x, S.y, m, m, S.a);
+  gl.bindTexture(gl.TEXTURE_2D, I.tex);
+  gl.uniform1f(u.uAlfa, S.alfa); gl.uniform1f(u.uBlur, blur); gl.uniform1f(u.uDis, dis); gl.uniform1f(u.uBrillo, brillo); gl.uniform3fv(u.uTono, I.tono);
+  cuadro();
+}
+
+/* ============================================================
+   8. Bucle de dibujo (ritmo de pantalla, separado del detector)
+   ============================================================ */
+let videoNuevo = false, tVideo = 0, previo = 0, reloj = 0, corriendo = false;
+const ondaU = new Float32Array(16);
+
+function resorte(o, x, v, meta, k, c, dt) {       // semiimplícito; dt ≤ 1/30
+  o[v] += ((meta - o[x]) * k - o[v] * c) * dt; o[x] += o[v] * dt;
+}
+
+function animar(ahora, dt) {
+  const tau = mezcla(.012, .075, op.suavizado);
+  // --- fusión ---
+  if (!manos[0].viva(ahora) || !manos[1].viva(ahora)) evaluarFusion(ahora);  // vence plazos aunque no lleguen resultados
+  const meta = fus.activa ? 1 : fus.cerca;
+  fus.atraccion += (meta - fus.atraccion) * expo(dt, .09);
+  fus.mix += ((fus.activa ? 1 : 0) - fus.mix) * expo(dt, fus.activa ? .1 : .13);
+  if (fus.atraccion < .01 && fus.mix < .01) { fus.rx = fus.x; fus.ry = fus.y; fus.rs = fus.s; }
+  const kf = expo(dt, .04 + tau * .5);
+  fus.rx += (fus.x - fus.rx) * kf; fus.ry += (fus.y - fus.ry) * kf; fus.rs += (fus.s - fus.rs) * expo(dt, .12);
+  resorte(fus, 'esc', 'vesc', fus.activa ? 1 : 0, 190, fus.activa ? 11 : 24, dt);
+  if (fus.esc < 0) { fus.esc = 0; fus.vesc = Math.max(0, fus.vesc); }
+  resorte(fus, 'golpe', 'vgolpe', 0, 260, 13, dt);
+  fus.brillo *= Math.exp(-dt / .45); destello *= Math.exp(-dt / .09);
+  const fIda = manos[0].ida && manos[1].ida ? 1 : 0;
+  fus.dis += clamp(fIda - fus.dis, -dt / .7, dt / .8);
+
+  // --- manos ---
+  for (let i = 0; i < 2; i++) {
+    const m = manos[i], viva = m.viva(ahora), S = spr[i];
+    m.presencia += ((viva ? 1 : 0) - m.presencia) * expo(dt, viva ? .08 : .12);
+    // Predicción corta: compensa el atraso del detector respecto del cuadro mostrado
+    const vx = m.fx.v, vy = m.fy.v, g = suave(.08, .45, Math.hypot(vx, vy)) * .8;
+    const lider = viva ? (clamp((tVideo - m.t) / 1000, 0, .07) + tau) * g : 0;
+    const k = expo(dt, tau);
+    m.rx += (m.x + vx * lider - m.rx) * k; m.ry += (m.y + vy * lider - m.ry) * k;
+    m.rs += (m.s - m.rs) * expo(dt, tau + .03);
+    let da = (op.girar ? m.a : 0) - m.ra; da -= Math.round(da / 6.28318) * 6.28318; m.ra += da * expo(dt, tau + .03);
+    resorte(m, 'golpe', 'vgolpe', 0, 260, 13, dt);
+    m.dis += clamp((m.ida ? 1 : 0) - m.dis, -dt / .7, dt / .8);
+    const a = fus.atraccion, hacia = mezcla(a * a * .45, 1, fus.mix);
+    S.x = mezcla(m.rx, fus.rx, hacia); S.y = mezcla(m.ry, fus.ry, hacia);
+    S.t = m.rs * op.tamano * (1 - .15 * a - .35 * fus.mix) * Math.max(.2, 1 + m.golpe) * (.7 + .3 * m.presencia);
+    S.a = m.ra + (i ? -1 : 1) * fus.mix * 1.2;
+    S.alfa = m.presencia * (1 - suave(.25, .95, fus.mix));
+    if (S.alfa > .05 && m.dis < .3) {
+      const med = i;                                   // píxeles de la imagen viajan al punto medio
+      emitir(i, a * a * 300 * (1 - fus.mix), dt, (x, y, r, gg, b) =>
+        particula(x, y, azar(-.15, .15), azar(-.15, .15), azar(.5, 1), azar(.006, .013), r, gg, b, 1, 0, 0, med));
+    }
+  }
+  const F = spr[2];
+  F.x = fus.rx; F.y = fus.ry; F.a = 0;
+  F.t = fus.rs * op.tamano * 1.4 * fus.esc * Math.max(.2, 1 + fus.golpe);
+  F.alfa = suave(.05, .7, fus.mix);
+  if (fus.mix > .5 && fus.dis < .3) emitir(2, 45, dt, (x, y, r, g, b) => {
+    const dx = x - F.x, dy = y - F.y; particula(x, y, dx * .9 - dy * 1.4, dy * .9 + dx * 1.4, azar(.5, 1.1), azar(.005, .01), r, g, b);
+  });
+  for (const o of ondas) o.t += dt;
+  moverParticulas(dt);
+}
+
+function dibujar() {
+  if (gl.isContextLost()) return;
+  if (videoNuevo && video.readyState >= 2) {
+    videoNuevo = false;
+    gl.bindTexture(gl.TEXTURE_2D, texVideo);
+    const t = video.videoWidth + 'x' + video.videoHeight;
+    if (t !== videoTam) { videoTam = t; gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video); }
+    else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+  }
+  gl.viewport(0, 0, vista.W, vista.H);
+  gl.bindVertexArray(vaoQ);
+  const mw = vista.W / vista.S / 2, mh = vista.H / vista.S / 2;
+  let u = usar('video', 0, 0, mw, mh, 0);
+  for (let i = 0; i < 4; i++) {
+    const o = ondas[i], q = 1 - o.t / .75;
+    ondaU[i * 4] = o.x; ondaU[i * 4 + 1] = o.y; ondaU[i * 4 + 2] = .04 + o.t * 1.7; ondaU[i * 4 + 3] = q > 0 ? q * q * o.f : 0;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, texVideo);
+  gl.uniform2f(u.uMitad, mw, mh); gl.uniform1f(u.uAsp, aspecto); gl.uniform1f(u.uOsc, 1 - .3 * fus.atraccion); gl.uniform1f(u.uDest, destello * .45);
+  gl.uniform4fv(u.uOndas, ondaU);
+  cuadro();
+
+  const A = imgs[0] ? imgs[0].tono : [1, 1, 1], B = imgs[1] ? imgs[1].tono : [1, 1, 1], a = fus.atraccion;
+  const visibles = manos[0].presencia * manos[1].presencia * (1 - manos[0].dis) * (1 - manos[1].dis);
+  const lazo = suave(.12, .8, a) * (1 - fus.mix) * visibles;
+  if (lazo > .01) {
+    const dx = spr[1].x - spr[0].x, dy = spr[1].y - spr[0].y, l = Math.hypot(dx, dy);
+    u = usar('rayo', (spr[0].x + spr[1].x) / 2, (spr[0].y + spr[1].y) / 2, l / 2 + .02, fus.rs * .75, Math.atan2(dy, dx));
+    gl.uniform1f(u.uT, reloj); gl.uniform1f(u.uF, lazo); gl.uniform1f(u.uK, 3 + l * 6); gl.uniform3fv(u.uA, A); gl.uniform3fv(u.uB, B);
+    cuadro();
+  }
+  const aura = Math.max(fus.mix * (1 - fus.dis * .8), a * a * .35 * visibles);
+  if (aura > .01) {
+    const m = fus.rs * op.tamano * (1.25 + fus.brillo * .35);
+    u = usar('aura', fus.rx, fus.ry, m, m, 0);
+    gl.uniform1f(u.uT, reloj); gl.uniform1f(u.uF, aura * (1 + fus.brillo * .8)); gl.uniform1f(u.uP, fus.activa ? fus.brillo : 0); gl.uniform3fv(u.uA, A); gl.uniform3fv(u.uB, B);
+    cuadro();
+  }
+  const bl = clamp(a * a * .5 + fus.mix * .6, 0, 1);
+  for (let i = 0; i < 2; i++) sprite(i, bl, manos[i].dis, .35 + a * .9 + clamp(manos[i].golpe, 0, 1) * 1.5);
+  sprite(2, clamp(.75 - fus.mix, 0, 1) * .8, fus.dis, .75 + fus.brillo * 1.6 + clamp(fus.golpe, 0, 1) * 1.2 + .15 * Math.sin(reloj * 4));
+
+  if (pc) {
+    gl.bindVertexArray(vaoP); gl.bindBuffer(gl.ARRAY_BUFFER, bufP);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, PG, 0, pc * 7);
+    gl.useProgram(prog.punto.p); gl.uniform2f(prog.punto.u.uEsc, vista.ex, vista.ey);
+    gl.drawArrays(gl.POINTS, 0, pc);
+  }
+}
+
+const HUESOS = [0,1,1,2,2,3,3,4,0,5,5,6,6,7,7,8,5,9,9,10,10,11,11,12,9,13,13,14,14,15,15,16,13,17,17,18,18,19,19,20,0,17];
+function dibujarPuntos(t) {
+  const g = puntos.getContext('2d'), s = vista.S * cajaW / vista.W;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, puntos.width, puntos.height);
+  g.translate(cajaW / 2, cajaH / 2); g.lineWidth = 2;
+  for (let i = 0; i < 2; i++) {
+    const m = manos[i]; if (!m.viva(t)) continue;
+    g.strokeStyle = g.fillStyle = i ? '#ff7a2f' : '#35b4ff';
+    g.beginPath();
+    for (let k = 0; k < HUESOS.length; k += 2) { g.moveTo(m.lm[HUESOS[k] * 2] * s, m.lm[HUESOS[k] * 2 + 1] * s); g.lineTo(m.lm[HUESOS[k + 1] * 2] * s, m.lm[HUESOS[k + 1] * 2 + 1] * s); }
+    g.stroke();
+    for (const k of [0, 4, 9, 12]) { g.beginPath(); g.arc(m.lm[k * 2] * s, m.lm[k * 2 + 1] * s, 5, 0, 7); g.fill(); }
+  }
+}
+
+let nCuadros = 0, tMedida = 0, lentos = 0;
+function bucle(ahora) {
+  requestAnimationFrame(bucle);
+  const crudo = (ahora - previo) / 1000; previo = ahora;
+  const dt = clamp(crudo, .001, 1 / 30);
+  reloj = (reloj + dt) % 1000;
+  if (!usaRVFC && video.currentTime !== bucle.ct) { bucle.ct = video.currentTime; alCuadroVideo(); }
+  if (porMedir) { porMedir = false; medir(); }
+  animar(performance.now(), dt); dibujar();
+  // Resolución adaptable: si la GPU no sostiene ~55 fps, baja la nitidez antes que la fluidez
+  if (crudo < .2) lentos = clamp(lentos + (crudo > .0195 ? crudo : -crudo * .5), 0, 3);
+  if (lentos > 2 && calidad > .55) { calidad *= .8; lentos = 0; porMedir = true; }
+  nCuadros++;
+  if (ahora - tMedida > 500) {
+    const k = 1000 / (ahora - tMedida);
+    $('fps').textContent = Math.round(nCuadros * k); $('dps').textContent = Math.round(detCuenta * k);
+    nCuadros = detCuenta = 0; tMedida = ahora;
+    if (performance.now() - ultimaMano > 2500) avisar('Muestra las palmas a la cámara'); else if (avisoFijo) avisar('');
+  }
+}
+
+/* ============================================================
+   9. Cámara, avisos y arranque
+   ============================================================ */
+let avisoHasta = 0, avisoFijo = false;
+function avisar(txt, ms = 0) {
+  const t = performance.now();
+  if (!ms && t < avisoHasta) return;
+  avisoHasta = ms ? t + ms : 0; avisoFijo = true;
+  if (txt) $('aviso').textContent = txt;
+  $('aviso').classList.toggle('ver', !!txt);
+  if (!txt) avisoFijo = false;
+}
+const estado = (t, mal = false) => { $('estado').textContent = t; $('estado').classList.toggle('mal', mal); };
+
+const usaRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function alCuadroVideo() {
+  const a = video.videoWidth / video.videoHeight;
+  if (a && Math.abs(a - aspecto) > .001) { aspecto = a; porMedir = true; }     // p. ej. el celular giró
+  videoNuevo = true; tVideo = performance.now(); bombear();
+}
+const cicloVideo = () => { alCuadroVideo(); video.requestVideoFrameCallback(cicloVideo); };
+
+async function abrirCamara() {
+  if (!navigator.mediaDevices) throw Object.assign(Error(), { name: 'Inseguro' });
+  const flujo = await navigator.mediaDevices.getUserMedia({
+    audio: false, video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 }, facingMode: 'user' },
+  });
+  video.srcObject = flujo; await video.play();
+  flujo.getVideoTracks()[0].addEventListener('ended', () => {
+    $('inicio').hidden = false; $('medidor').hidden = true; $('encender').disabled = false;
+    estado('Se desconectó la cámara. Conéctala y actívala otra vez.', true);
+  });
+}
+const ERRORES = {
+  Inseguro: 'El navegador solo da la cámara en páginas https o localhost.',
+  NotAllowedError: 'El permiso de cámara está bloqueado. Actívalo en el candado de la barra de direcciones y vuelve a intentar.',
+  NotFoundError: 'No se encontró ninguna cámara conectada.',
+  NotReadableError: 'Otra aplicación está usando la cámara. Ciérrala y vuelve a intentar.',
+};
+
+let modelo = null;
+const pedirModelo = () => modelo ??= prepararDetector().catch(e => { modelo = null; throw e; });
+
+$('encender').addEventListener('click', async () => {
+  $('encender').disabled = true;
+  try { estado('Esperando el permiso de la cámara…'); await abrirCamara(); }
+  catch (e) { estado(ERRORES[e.name] || 'No se pudo abrir la cámara: ' + e.message, true); $('encender').disabled = false; return; }
+  try { estado('Cargando el detector de manos (unos 20 MB la primera vez)…'); await pedirModelo(); }
+  catch (e) {
+    console.error(e); video.srcObject.getTracks().forEach(t => t.stop());
+    estado('No se pudo descargar el detector de manos. Revisa tu conexión y vuelve a intentar.', true); $('encender').disabled = false; return;
+  }
+  $('inicio').hidden = true; $('medidor').hidden = false; ultimaMano = performance.now();
+  if (corriendo) return;
+  corriendo = true; previo = tMedida = performance.now();
+  if (usaRVFC) video.requestVideoFrameCallback(cicloVideo);
+  requestAnimationFrame(bucle);
+});
+
+function alternarPanel() {
+  const oculto = document.body.classList.toggle('oculto');
+  $('alternar').textContent = oculto ? 'Mostrar panel' : 'Ocultar panel'; $('alternar').setAttribute('aria-expanded', !oculto);
+}
+$('alternar').addEventListener('click', alternarPanel);
+if (matchMedia('(max-width:760px)').matches) alternarPanel();   // en celular manda la cámara
+
+try {
+  if (!iniciarGL()) throw Error('WebGL2 no disponible');
+  await Promise.all(ranuras.map(r => r.original()));
+  pedirModelo().catch(() => {});            // se adelanta la descarga mientras el usuario lee
+} catch (e) {
+  console.error(e); $('encender').disabled = true;
+  estado('Tu navegador no puede usar WebGL2. Prueba con Chrome, Edge, Firefox o Safari al día, con la aceleración por hardware activada.', true);
+}
+</script>
+</body>
+</html>
