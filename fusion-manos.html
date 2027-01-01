@@ -95,7 +95,7 @@ select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);borde
     <div id="inicio"><div>
       <div id="trio"><img alt="" id="i0"><img alt="" id="i2"><img alt="" id="i1"></div>
       <h1>Junta las manos y fusiona</h1>
-      <p>Cada mano lleva una imagen. Acércalas para fusionarlas, sepáralas para deshacer la fusión y tócate el pecho para ponerte la máscara. Puedes usar la de Uru, el héroe araña, o subir la tuya.</p>
+      <p>Cada mano lleva una imagen. Acércalas para fusionarlas, sepáralas para deshacer la fusión, tócate el pecho para ponerte la máscara y dibuja un círculo en el aire para abrir un portal.</p>
       <button id="encender">Activar cámara</button>
       <p id="estado" role="status">El video se procesa en tu navegador y no se envía a ningún lado.</p>
     </div></div>
@@ -120,6 +120,15 @@ select{width:100%;height:38px;padding:0 10px;border:1px solid var(--linea);borde
       <label class="ajuste"><span>Tamaño de máscara <output></output></span>
         <input type="range" id="tmascara" min="1" max="1.6" step="0.01" value="1.2"></label>
       <label class="casilla" style="margin-top:8px"><input type="checkbox" id="ocultar" checked> Ocultar imágenes con la máscara puesta</label>
+    </section>
+    <section>
+      <h2>Portal Inti</h2>
+      <div id="ranuraPortal" style="margin-bottom:10px"></div>
+      <button class="boton" id="bPortal" aria-pressed="false">Abrir portal</button>
+      <dl class="gestos" style="margin-bottom:0">
+        <dt>Dibuja un círculo</dt><dd>Solo con el índice estirado: abre el portal ahí, de ese tamaño</dd>
+        <dt>Mano a puño</dt><dd>Ábrela sobre el portal y ciérrala para apagarlo</dd>
+      </dl>
     </section>
     <section>
       <h2>Comportamiento</h2>
@@ -170,6 +179,8 @@ const CFG = {
   graciaMano: 220,        // ms que una mano perdida sigue contando
   graciaUna: 6000,        // ms de fusión viva si solo se ve una mano (manos juntas se tapan)
   graciaNinguna: 1500,    // ms de fusión viva si no se ve ninguna
+  trazoMs: 3200,          // tiempo máximo para dibujar el círculo del portal
+  punoMs: 900,            // tiempo máximo entre mano abierta y puño para cerrarlo
   maxParticulas: 3200,
   dprMax: 1.5,
 };
@@ -374,6 +385,7 @@ class Mano {
     this.ida = false; this.dis = 0;                    // desintegración
     this.lm = new Float32Array(42); this.lmr = new Float32Array(42);   // puntos crudos y suavizados
     this.tela = 0; this.tTela = -1e9; this.disparo = null;
+    this.trazo = []; this.tDedo = -1e9;   // portal
     this.pecho = 0; this.tPecho = 0; this.pechoListo = true;
   }
   viva(t) { return t - this.visto < gracia; }
@@ -382,7 +394,7 @@ const manos = [new Mano(), new Mano()];
 function intercambiarManos() { manos.reverse(); manos[0].erradas = manos[1].erradas = 0; }
 
 /* Lectura cruda de una detección */
-const det = [0, 1].map(() => ({ izq: 0, conf: 0, x: 0, y: 0, s: 0, c: 1, n: 0, d: 0, m: 0, fx: 0, fy: 0, tela: false, dorso: 0, lm: new Float32Array(42) }));
+const det = [0, 1].map(() => ({ izq: 0, conf: 0, x: 0, y: 0, s: 0, c: 1, n: 0, d: 0, m: 0, fx: 0, fy: 0, tela: false, dedo: false, abierta: false, puno: false, dorso: 0, lm: new Float32Array(42) }));
 const PALMA = [0, 5, 9, 13, 17], PESO = [.2, .2, .25, .2, .15];
 let aspecto = 16 / 9;
 
@@ -403,6 +415,10 @@ function leer(r, o, D) {
   // Gesto de telaraña: índice y meñique estirados, medio y anular doblados
   const est = (punta, nudo) => dist(punta, 0) / dist(nudo, 0);
   D.tela = est(8, 6) > 1.15 && est(20, 18) > 1.08 && est(12, 10) < 1.06 && est(16, 14) < 1.06;
+  const e1 = est(8, 6), e2 = est(12, 10), e3 = est(16, 14), e4 = est(20, 18);
+  D.dedo = e1 > 1.12 && e2 < 1 && e3 < 1 && e4 < 1.05;            // solo el índice
+  D.abierta = e1 > 1.15 && e2 > 1.15 && e3 > 1.15 && e4 > 1.1;
+  D.puno = e1 < .95 && e2 < .95 && e3 < .95 && e4 < 1;
   // Hacia dónde apunta la mano, en 3D: si (fx,fy) es corto, apunta a la cámara
   D.fx = -(r[W + 27] - r[W]) / p; D.fy = (r[W + 28] - r[W + 1]) / p;
   // > 0 si se ve el dorso (como cuando la mano se apoya en el pecho)
@@ -429,7 +445,7 @@ function actualizarMano(i, D, t) {
   // Etiqueta equivocada de forma sostenida (p. ej. entró de canto): se corrige
   const mal = (D.izq ^ (op.invertir ? 1 : 0)) !== (i === 0 ? 1 : 0);
   m.erradas = mal && D.conf > .8 ? m.erradas + 1 : Math.max(0, m.erradas - 2);
-  revisarPecho(m, manos[1 - i], D, t); revisarTela(m, D, t);
+  revisarPortal(m, D, t); revisarPecho(m, manos[1 - i], D, t); revisarTela(m, D, t);
   if (m.snap.paso(t, D.d, D.m, op.sensibilidad) && D.s > .05 && t - fus.cambio > 500 && t - m.tTela > 500) alChasquear(i);
 }
 
@@ -438,10 +454,11 @@ function alResultado(r, t) {
   detCuenta++; medirRitmo(t);
   let n = r.length / 128;
   for (let h = 0; h < n; h++) leer(r, h * 128, det[h]);
-  // La misma mano detectada dos veces
-  if (n === 2 && det[0].izq === det[1].izq && Math.hypot(det[0].x - det[1].x, det[0].y - det[1].y) < .35 * det[0].s) {
-    if (det[1].conf > det[0].conf) det.reverse();
-    n = 1;
+  // La misma mano detectada dos veces (a veces con etiquetas distintas): sus 21 puntos casi coinciden.
+  // Si veníamos viendo dos manos acercarse, sí son dos: palma con palma también se superponen.
+  if (n === 2 && !fus.activa && t - fus.tAmbas > gracia * 3) {
+    let d = 0; for (let k = 0; k < 42; k += 2) d += Math.hypot(det[0].lm[k] - det[1].lm[k], det[0].lm[k + 1] - det[1].lm[k + 1]) / 21;
+    if (d < .45 * Math.max(det[0].s, det[1].s)) { if (det[1].conf > det[0].conf) det.reverse(); n = 1; }
   }
   if (n === 2) {
     const recto = costo(det[0], 0, t) + costo(det[1], 1, t), cruzado = costo(det[0], 1, t) + costo(det[1], 0, t);
@@ -465,30 +482,35 @@ function alResultado(r, t) {
 const fus = {
   activa: false, cambio: -1e9, x: 0, y: 0, s: .2, rx: 0, ry: 0, rs: .2,
   cerca: 0, atraccion: 0, mix: 0, esc: 0, vesc: 0, brillo: 0, dis: 0, golpe: 0, vgolpe: 0,
-  dist: 9, vdist: 0, tAmbas: -1e9, off: [[0, 0], [0, 0]],
+  dist: 9, vdist: 0, tAmbas: -1e9, tPar: 0, pares: 0, lejos: false, firme: false, off: [[0, 0], [0, 0]],
 };
 
 function evaluarFusion(t) {
   const [a, b] = manos, va = a.viva(t), vb = b.viva(t);
-  if (va && vb) {
+  // Las dos tienen que salir en la misma lectura: si no, una sola mano que cambia de etiqueta parecería dos
+  if (va && vb && a.visto === b.visto) {
     const s = (a.s + b.s) / 2, d = Math.hypot(a.x - b.x, a.y - b.y) / s;
     const dt = (t - fus.tAmbas) / 1000;
+    if (t - fus.tAmbas > gracia * 3) { fus.pares = 0; fus.lejos = false; fus.tPar = t; }
+    fus.pares++; if (d > op.umbral * 1.1) fus.lejos = true;
+    // Solo se fusionan dos manos ya confirmadas: vistas separadas antes, o juntas un buen rato
+    fus.firme = fus.pares >= 4 && (fus.lejos || t - fus.tPar > 700);
     fus.vdist = dt < gracia * .0015 && dt > 0 ? mezcla(fus.vdist, (d - fus.dist) / dt, .5) : 0;
     fus.dist = d; fus.tAmbas = t;
     fus.x = (a.x + b.x) / 2; fus.y = (a.y + b.y) / 2; fus.s = s;
     fus.off[0][0] = fus.x - a.x; fus.off[0][1] = fus.y - a.y;
     fus.off[1][0] = fus.x - b.x; fus.off[1][1] = fus.y - b.y;
-    fus.cerca = 1 - suave(op.umbral, op.umbral * CFG.inicioAtraccion, d);
-    if (!fus.activa && d < op.umbral) cambiarFusion(true, t);
+    fus.cerca = fus.firme ? 1 - suave(op.umbral, op.umbral * CFG.inicioAtraccion, d) : 0;
+    if (!fus.activa && fus.firme && d < op.umbral) cambiarFusion(true, t);
     else if (fus.activa && d > op.umbral * CFG.histeresis) cambiarFusion(false, t);
     return;
   }
   // Manos muy juntas: el detector suele perder una. No es una separación.
   if (fus.activa) {
-    if (va || vb) { const i = va ? 0 : 1; fus.x = manos[i].x + fus.off[i][0]; fus.y = manos[i].y + fus.off[i][1]; }
+    if (va || vb) { const i = a.visto >= b.visto ? 0 : 1; fus.x = manos[i].x + fus.off[i][0]; fus.y = manos[i].y + fus.off[i][1]; }
     if (t - fus.tAmbas > (va || vb ? CFG.graciaUna : CFG.graciaNinguna)) cambiarFusion(false, t);
-  } else if (t - fus.tAmbas < gracia * 2 && fus.dist < op.umbral * 1.3 && fus.vdist < -.6) cambiarFusion(true, t);
-  else fus.cerca = 0;
+  } else if (fus.firme && t - fus.tAmbas < gracia * 2 && fus.dist < op.umbral * 1.3 && fus.vdist < -.6) cambiarFusion(true, t);
+  else if (!(va && vb)) fus.cerca = 0;
 }
 
 function cambiarFusion(si, t) {
@@ -635,10 +657,13 @@ const DIBUJOS = [
   svg(`<path fill="#07262c" stroke="#f3a92f" stroke-width="16" d="M256 24c118 0 172 92 172 204 0 128-78 260-172 260S84 356 84 228C84 116 138 24 256 24Z"/>
     <path fill="none" stroke="#0b7f78" stroke-width="18" d="M112 170h50v-46h50V78M400 170h-50v-46h-50V78M120 330h50v50h40M392 330h-50v50h-40"/>
     <path fill="#ffc34d" d="m228 268-46 26-66-36-14-62 70 34ZM284 268l46 26 66-36 14-62-70 34ZM206 146l18 26-18 26-18-26ZM306 146l18 26-18 26-18-26Z"/>`),
+  svg(`<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#33134f"/><stop offset=".6" stop-color="#ff7a1f"/></linearGradient></defs>
+    <path fill="url(#a)" stroke="#ff9a2e" stroke-width="22" stroke-linejoin="round" d="M190 60h132v64h66v66h64v132h-64v66h-66v64H190v-64h-66v-66H60V190h64v-66h66Z"/>
+    <circle cx="256" cy="262" r="52" fill="#ffe08a"/><path fill="#2a1030" d="m96 322 90-84 62 62 60-44 108 66h-28v66h-66v40H190v-40h-66v-66Z"/>`),
 ].map(s => 'data:image/svg+xml,' + encodeURIComponent(s));
-const NOMBRES = ['Mano izquierda', 'Mano derecha', 'Fusión', 'Máscara'], COLORES = ['--izq', '--der', '--fus', '--fus'];
+const NOMBRES = ['Mano izquierda', 'Mano derecha', 'Fusión', 'Máscara', 'Destino del portal'], COLORES = ['--izq', '--der', '--fus', '--fus', '--der'];
 const TEX = 1024, DENTRO = .66;                 // margen transparente para el brillo y el difuminado
-const imgs = [null, null, null, null];          // {lienzo, muestras, n, tono, tex}; la 3 es la máscara subida (null = Uru)
+const imgs = [null, null, null, null, null];    // {lienzo, muestras, n, tono, tex}; 3 = máscara subida (null = Uru), 4 = destino del portal (null = los Andes)
 
 function procesar(i, fuente, w, h) {
   const c = document.createElement('canvas'); c.width = c.height = TEX;
@@ -695,6 +720,14 @@ function procesarMascara(fuente, w, h) {
   imgs[3] = { lienzo: t, muestras: new Float32Array(0), n: 0, tono: [1, 1, 1], aspecto: (x1 - x0 + 1) / (y1 - y0 + 1), tex: imgs[3] ? imgs[3].tex : null };
   subirTextura(imgs[3]);
 }
+/* Destino del portal: recorte cuadrado al centro */
+function procesarDestino(fuente, w, h) {
+  const c = document.createElement('canvas'), l = Math.min(w, h); c.width = c.height = TEX;
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillRect(0, 0, TEX, TEX);
+  g.drawImage(fuente, (w - l) / 2, (h - l) / 2, l, l, 0, 0, TEX, TEX);
+  imgs[4] = { lienzo: c, muestras: new Float32Array(0), n: 0, tono: [1, 1, 1], tex: imgs[4] ? imgs[4].tex : null };
+  subirTextura(imgs[4]);
+}
 async function cargarUrl(i, url) {
   const im = new Image(); im.src = url; await im.decode();
   procesar(i, im, im.naturalWidth || 512, im.naturalHeight || 512);
@@ -705,14 +738,14 @@ const ranuras = NOMBRES.map((nombre, i) => {
   d.innerHTML = `<label><span class="mini"></span><span style="min-width:0"><b>${nombre}</b><small></small></span>
     <input type="file" accept="image/png,image/jpeg,image/webp"></label>
     <button class="quitar" hidden aria-label="Volver a la imagen original de ${nombre}" title="Volver a la original">×</button>`;
-  $(i === 3 ? 'ranuraMascara' : 'ranuras').append(d);
+  $(['ranuras', 'ranuras', 'ranuras', 'ranuraMascara', 'ranuraPortal'][i]).append(d);
   const mini = d.querySelector('.mini'), txt = d.querySelector('small'), inp = d.querySelector('input'), x = d.querySelector('.quitar');
   let url = null, pedido = 0;
   const original = () => {
     pedido++;
     if (url) URL.revokeObjectURL(url); url = null;
-    mini.style.backgroundImage = `url("${DIBUJOS[i]}")`; txt.textContent = i === 3 ? 'Uru. Sube la tuya, de frente' : 'Subir PNG o JPG'; x.hidden = true; inp.value = '';
-    if (i === 3) { if (imgs[3]) gl.deleteTexture(imgs[3].tex); imgs[3] = null; return; }
+    mini.style.backgroundImage = `url("${DIBUJOS[i]}")`; txt.textContent = i === 3 ? 'Uru. Sube la tuya, de frente' : i === 4 ? 'Los Andes. Sube tu lugar' : 'Subir PNG o JPG'; x.hidden = true; inp.value = '';
+    if (i > 2) { if (imgs[i]) gl.deleteTexture(imgs[i].tex); imgs[i] = null; return; }
     return cargarUrl(i, DIBUJOS[i]);
   };
   const subir = async f => {
@@ -721,7 +754,7 @@ const ranuras = NOMBRES.map((nombre, i) => {
     try {
       const im = new Image(); im.src = u; await im.decode();
       if (n !== pedido) { URL.revokeObjectURL(u); return; }
-      (i === 3 ? procesarMascara : procesar.bind(null, i))(im, im.naturalWidth || 512, im.naturalHeight || 512);
+      (i === 3 ? procesarMascara : i === 4 ? procesarDestino : procesar.bind(null, i))(im, im.naturalWidth || 512, im.naturalHeight || 512);
       if (url) URL.revokeObjectURL(url); url = u;
       mini.style.backgroundImage = `url("${u}")`; txt.textContent = f.name; x.hidden = false;
     } catch (_) { URL.revokeObjectURL(u); avisar(`No se pudo abrir "${f.name}". Usa un PNG o JPG.`, 4000); }
@@ -793,6 +826,12 @@ void main(){ float x=q.x*.5+.5, v=0.; float amp=.55*(1.-q.x*q.x);
 precision mediump float; in vec4 c; out vec4 o;
 void main(){ float d=length(gl_PointCoord-.5)*2.; float a=smoothstep(1.,.15,d)*c.a; o=vec4((c.rgb+smoothstep(.45,0.,d)*.25)*a,a*.55); }`,
 };
+const MANOS = `
+float seg(vec2 p,vec2 a,vec2 b){ vec2 d=b-a,e=p-a; return length(e-d*clamp(dot(e,d)/(dot(d,d)+1e-7),0.,1.)); }
+float mano(int k,float rad){ float d=9.;
+  for(int f=0;f<5;f++){ int b=k+1+f*4; for(int j=0;j<3;j++) d=min(d,seg(vE,uMan[b+j],uMan[b+j+1])-rad*.105);
+    d=min(d,seg(vE,uMan[k],uMan[b])-rad*(f==0?.12:.2)); }
+  return min(d,seg(vE,uMan[k+5],uMan[k+17])-rad*.15); }`;   // distancia a la silueta de cada mano, para que pase por delante
 /* Máscara: una cabeza 3D paramétrica colocada con los ejes de la cara.
    Unidades del objeto: 1 = medio ancho de la cara. x hacia la derecha en pantalla, y arriba, z hacia la cámara. */
 const VS_CABEZA = `#version 300 es
@@ -818,11 +857,7 @@ void main(){
 FS.cabeza = `#version 300 es
 precision highp float; in vec3 vO,vN; in vec2 vE,vA; flat in vec3 vLuz; out vec4 o;
 uniform float uTop,uBot,uCuello,uP,uT,uOjo,uRad[2]; uniform vec2 uAbre,uMan[42]; uniform sampler2D uMasc;${RUIDO}
-float seg(vec2 p,vec2 a,vec2 b){ vec2 d=b-a,e=p-a; return length(e-d*clamp(dot(e,d)/(dot(d,d)+1e-7),0.,1.)); }
-float mano(int k,float rad){ float d=9.;
-  for(int f=0;f<5;f++){ int b=k+1+f*4; for(int j=0;j<3;j++) d=min(d,seg(vE,uMan[b+j],uMan[b+j+1])-rad*.105);
-    d=min(d,seg(vE,uMan[k],uMan[b])-rad*(f==0?.12:.2)); }
-  return min(d,seg(vE,uMan[k+5],uMan[k+17])-rad*.15); }
+${MANOS}
 // Lente principal: pentágono afilado; los menores son rombos
 float lente(vec2 q,float ab){ q.y=(q.y-.02)/mix(.3,1.,ab)+.02;
   vec2 v[5]=vec2[5](vec2(.15,-.07),vec2(.36,-.17),vec2(.74,-.02),vec2(.88,.27),vec2(.44,.10));
@@ -873,6 +908,39 @@ void main(){
   c*=vLuz; if(propia) c=tx.rgb/max(tx.a,.004)*min(vLuz,vec3(1.1))*mix(.72,1.06,smoothstep(.1,.9,abs(nz))); al*=propia?tx.a:1.;
   float borde=exp(-falta*26.)*step(uP,.999); c=mix(c,mix(vec3(1.,.72,.25),vec3(.3,1.,.9),r(vO.xy*12.+uT*3.))*1.7,borde);
   o=vec4(c*al,al); }`;
+/* Portal: ventana con forma de chakana (cruz andina escalonada) y corona solar */
+FS.portal = `#version 300 es
+precision highp float; in vec2 q; out vec4 o; uniform vec4 uCaja; uniform float uP,uT,uBrillo,uRad[2]; uniform vec2 uPar,uMan[42]; uniform sampler2D uDest; uniform int uPropio;
+vec2 vE;${RUIDO}${MANOS}
+float caja(vec2 p,vec2 b){ vec2 d=abs(p)-b; return length(max(d,0.))+min(max(d.x,d.y),0.); }
+float chakana(vec2 p){ return min(min(caja(p,vec2(1.,.34)),caja(p,vec2(.34,1.))),caja(p,vec2(.69))); }
+float cerro(float x,float s){ return r(vec2(x*1.6,s))*.55+r(vec2(x*3.7,s+9.))*.28+r(vec2(x*9.,s+3.))*.1+r(vec2(x*23.,s))*.03; }
+vec3 andes(vec2 p){                       // y hacia arriba; cada capa se corre distinto al mover la cabeza
+  vec2 c=p+uPar*.05; vec3 k=mix(vec3(1.,.50,.13),vec3(.16,.06,.27),smoothstep(-.25,.95,c.y));
+  float sol=length(c-vec2(.16,.06)); k+=vec3(1.,.62,.25)*exp(-sol*3.4)*.8; k=mix(k,vec3(1.,.93,.68),1.-smoothstep(.15,.165,sol));
+  vec2 g=floor(c*46.); float e=h(g); k+=step(.985,e)*smoothstep(.4,.12,length(fract(c*46.)-.5))*smoothstep(.3,.8,c.y)*(.5+.5*sin(uT*3.+e*90.))*.8;
+  for(int i=0;i<4;i++){ float f=float(i); vec2 d=p+uPar*(.10+f*.10); float alt=-.18-f*.20+(cerro(d.x+f*3.3,f*7.+2.)-.45)*(1.05-f*.17);
+    float m=smoothstep(.006,-.006,d.y-alt); vec3 t=mix(vec3(.62,.25,.27),vec3(.07,.03,.11),f/3.);
+    float nieve=smoothstep(.02,.07,d.y+.16+(r(d*22.)-.5)*.12)*step(f,1.5); t=mix(t,vec3(1.,.83,.72)*(1.-f*.25),nieve*.8);
+    t+=vec3(.9,.4,.15)*exp(-max(alt-d.y,0.)*16.)*.16; k=mix(k,t,m); }
+  return k; }
+void main(){ vec2 p=q*1.75; vE=uCaja.xy+q*uCaja.zw; float giro=(1.-uP)*2.2,cs=cos(giro),sn=sin(giro); vec2 g=mat2(cs,-sn,sn,cs)*p;
+  float ab=max(uP,.02), d=chakana(g/ab)*ab, R=length(p), a=atan(p.y,p.x), on=smoothstep(0.,.25,uP);
+  float aa=fwidth(d)+1e-4, lava=r(vec2(a*3.+uT*.6,R*5.-uT*1.4))*.6+r(g*13.+uT)*.4;
+  float dentro=1.-smoothstep(-aa,aa,d); vec3 c=vec3(0); float al=dentro;
+  if(dentro>0.){ vec2 z=p*(1.+.05*smoothstep(-.3,0.,d)*sin(uT*5.+a*6.)); z.y=-z.y;       // el borde ondea como calor
+    c=uPropio>0?texture(uDest,clamp(vec2(.5)+vec2(z.x,-z.y)*.44+uPar*vec2(.05,-.05),0.,1.)).rgb:andes(z);
+    c=mix(c*(1.-.45*smoothstep(-.35,0.,d)),vec3(1.,.5,.1),.55*smoothstep(-.16,0.,d)); c*=dentro; }
+  vec3 nar=mix(vec3(1.,.33,.02),vec3(1.,.80,.34),lava);
+  float aro=(1.-smoothstep(.035,.05+aa,abs(d-.02)))*(.75+.6*lava);
+  float d2=abs(d-.15), paso=step(.32,fract(a*3.8197+uT*.25)), fino=(1.-smoothstep(.010,.014+aa,d2))*paso;
+  float an=a-uT*.18, w=fract(an*3.8197)-.5, largo=(R/ab-1.17)/.34, rayo=step(0.,largo)*(1.-smoothstep(0.,.03,abs(w)-.30*(1.-floor(largo*3.)/3.)))*step(largo,1.);   // rayos en gradas
+  rayo*=smoothstep(.16,.2,d)*(.55+.45*r(vec2(floor(an*3.8197),uT*2.)));
+  float halo=exp(-max(d,0.)*4.2)*(1.-dentro)*.75*smoothstep(1.75,1.35,R);
+  float luz=(aro*1.25+fino*.9+rayo*.75+halo*(.55+uBrillo))*on;
+  c=c*on+nar*luz+vec3(1.,.9,.7)*aro*uBrillo; al=clamp(dentro*on+max(aro,max(fino*.9,rayo*.8))*on+halo*.3*on,0.,1.);
+  float v=1.; for(int m=0;m<2;m++) if(uRad[m]>0.) v*=smoothstep(-.012,.008,mano(m*21,uRad[m])/(uRad[m]*4.));
+  o=vec4(c,al)*mix(1.,v,dentro); }`;
 const VS_HEBRA = `#version 300 es
 in vec2 p; in float s; in vec4 k; uniform vec2 uEsc; out float v; out vec4 c; void main(){ v=s; c=k; gl_Position=vec4(p*uEsc,0,1); }`;
 FS.hebra = `#version 300 es
@@ -900,7 +968,7 @@ function compilar(vs, fs) {
 function iniciarGL() {
   gl = lienzo.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
   if (!gl) return false;
-  for (const k of ['video', 'sprite', 'aura', 'rayo']) prog[k] = compilar(VS_QUAD, FS[k]);
+  for (const k of ['video', 'sprite', 'aura', 'rayo', 'portal']) prog[k] = compilar(VS_QUAD, FS[k]);
   prog.punto = compilar(VS_PUNTO, FS.punto);
   vaoQ = gl.createVertexArray(); gl.bindVertexArray(vaoQ);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -1021,7 +1089,7 @@ function revisarPecho(m, otra, D, t) {
   const zona = t - cara.visto < 1200 && Math.abs(x - cara.barbaX) < H * .8 && y > cara.barbaY + H * .25 && y < cara.barbaY + H * 1.8;
   if (!zona) { m.pecho = Math.max(0, m.pecho - dt * 2); m.pechoListo = true; return; }
   const sola = !(otra.viva(t) && Math.hypot(otra.x - D.x, otra.y - D.y) < H * 1.1);
-  const toca = sola && D.dorso > .1 && D.s > H * .22 && D.s < H * .85 && Math.hypot(m.fx.v, m.fy.v) < .4 && !m.disparo;
+  const toca = sola && D.dorso > .1 && D.s > H * .22 && D.s < H * .85 && Math.hypot(m.fx.v, m.fy.v) < .4 && !m.disparo && !D.dedo;
   if (!toca || !m.pechoListo) { m.pecho = Math.max(0, m.pecho - dt); return; }
   m.pecho += dt;
   if (m.pecho > 350) { m.pecho = 0; m.pechoListo = false; ponerMascara(!masc.on); }
@@ -1222,7 +1290,7 @@ function dibujarTelas() {
   }
   for (const T of telas) dibujarTela(T, 1 - Math.exp(-T.t * 22), 1 - suave(T.vida - 1, T.vida, T.t), .0036);
   for (const T of tiros) dibujarTiro(T);
-  dibujarRed(); dibujarAlerta();
+  dibujarRed(); dibujarAlerta(); dibujarTrazos();
   const q = Math.max(manos[0].pecho, manos[1].pecho) / 350; if (q > .05) dibujarEmblema(Math.min(1, q));
   if (!hc) return;
   gl.useProgram(prog.hebra.p); gl.bindVertexArray(vaoH); gl.bindBuffer(gl.ARRAY_BUFFER, bufH);
@@ -1231,7 +1299,97 @@ function dibujarTelas() {
 }
 
 /* ============================================================
-   9. Bucle de dibujo (ritmo de pantalla, separado del detector)
+   9. Portal Inti: se abre dibujando un círculo con el índice
+   ============================================================ */
+const portal = { on: false, p: 0, vp: 0, x: 0, y: 0, R: .3, brillo: 0, t: 0, parX: 0, parY: 0, deuda: 0, tAbierta: -1e9, punos: 0 };
+const NARANJA = [1, .56, .14];
+
+/* ¿El final del trazo es un círculo? Se prueba desde varios puntos de inicio: el giro acumulado
+   alrededor del centro debe dar la vuelta, con radio parejo y cerrando cerca de donde empezó. */
+function buscarCirculo(T, min) {
+  const n = T.length, paso = Math.max(1, n / 24 | 0);
+  for (let a = n - 9; a >= 0; a -= paso) {
+    let x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+    for (let i = a; i < n; i++) { const p = T[i]; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; let s = 0, s2 = 0, giro = 0;
+    for (let i = a; i < n; i++) {
+      const dx = T[i].x - cx, dy = T[i].y - cy, d = Math.hypot(dx, dy); s += d; s2 += d * d;
+      if (i > a) { const ex = T[i - 1].x - cx, ey = T[i - 1].y - cy; giro += Math.atan2(ex * dy - ey * dx, ex * dx + ey * dy); }
+    }
+    const R = s / (n - a), desv = Math.sqrt(Math.max(0, s2 / (n - a) - R * R)) / R;
+    if (R > min && R < .6 && desv < .28 && Math.abs(giro) > 5.5 && Math.hypot(T[a].x - T[n - 1].x, T[a].y - T[n - 1].y) < R * .95) return { x: cx, y: cy, R };
+  }
+  return null;
+}
+function revisarPortal(m, D, t) {
+  const T = m.trazo;
+  if (D.dedo) {
+    const x = D.lm[16], y = D.lm[17], u = T[T.length - 1];
+    m.tDedo = t;
+    if (!u || Math.hypot(x - u.x, y - u.y) > .008) {
+      T.push({ x, y, t });
+      if (T.length > 9) { const c = buscarCirculo(T, D.s * .5); if (c) { T.length = 0; abrirPortal(c.x, c.y, clamp(c.R * 1.2, .14, .55)); } }
+    }
+  } else if (t - m.tDedo > Math.max(280, gracia)) T.length = 0;
+  while (T.length && t - T[0].t > CFG.trazoMs) T.shift();
+  // Cerrar: mano abierta sobre el portal que se vuelve puño
+  const encima = portal.on && portal.t > .8 && Math.hypot(D.x - portal.x, D.y - portal.y) < portal.R * 1.15;
+  if (encima && D.abierta) { portal.tAbierta = t; portal.punos = 0; }
+  if (encima && D.puno && t - portal.tAbierta < CFG.punoMs) portal.punos++;
+  if (portal.punos >= 2) { portal.punos = 0; m.pechoListo = false; cerrarPortal(); }
+}
+const botonPortal = () => { $('bPortal').textContent = portal.on ? 'Cerrar portal' : 'Abrir portal'; $('bPortal').setAttribute('aria-pressed', portal.on); };
+function abrirPortal(x, y, R) {
+  Object.assign(portal, { on: true, p: Math.min(portal.p, .05), vp: 0, x, y, R, brillo: 1, t: 0 });
+  onda(x, y, .6); botonPortal();
+  for (let i = 0; i < 180; i++) brasa(azar(.6, 1.6));
+}
+function cerrarPortal() {
+  if (!portal.on) return;
+  portal.on = false; portal.brillo = .8; onda(portal.x, portal.y, .4); botonPortal();
+  for (let i = 0; i < 120; i++) brasa(-azar(.3, 1));
+}
+$('bPortal').addEventListener('click', () => portal.on ? cerrarPortal() : abrirPortal(.3 * Math.min(1, vista.W / vista.S), -.02, .3));
+/* Brasa que nace en el borde y sube */
+function brasa(f) {
+  const a = azar(0, 6.283), c = Math.cos(a), s = Math.sin(a), R = portal.R * azar(.95, 1.08), k = azar(0, 1);
+  particula(portal.x + c * R, portal.y + s * R, c * f * portal.R * 2 + azar(-.06, .06), s * f * portal.R * 2 - azar(.1, .4), azar(.5, 1.3), azar(.004, .010), 1, mezcla(.35, .8, k), mezcla(.03, .35, k));
+}
+function animarPortal(ahora, dt) {
+  const o = portal; o.t += dt; o.brillo *= Math.exp(-dt / .4);
+  if (o.on) resorte(o, 'p', 'vp', 1, 95, 12, dt); else { o.vp = 0; o.p = Math.max(0, o.p - dt / .35); }
+  // Paralaje: la ventana muestra más de un lado u otro según dónde esté tu cabeza
+  const k = expo(dt, .15), hay = cara.pres > .5;
+  o.parX += ((hay ? clamp(o.x - cara.r[0], -1, 1) : Math.sin(reloj * .4) * .25) - o.parX) * k; o.parY += ((hay ? clamp(cara.r[1] - o.y, -.6, .6) : 0) - o.parY) * k;
+  if (o.on) { o.deuda += 55 * dt; while (o.deuda >= 1) { o.deuda--; brasa(azar(0, .12)); } }
+  for (const m of manos) {
+    if (m.trazo.length && !m.viva(ahora)) m.trazo.length = 0;
+    if (m.trazo.length > 2 && Math.random() < dt * 60) particula(m.lmr[16], m.lmr[17], azar(-.12, .12), azar(-.3, 0), azar(.3, .8), azar(.004, .009), 1, azar(.4, .8), .15);
+  }
+}
+function dibujarPortal() {
+  if (portal.p < .01) return;
+  const R = portal.R * 1.75, u = usar('portal', portal.x, portal.y, R, R, 0), D = imgs[4];
+  gl.uniform1i(u.uDest, 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, D ? D.tex : texVideo); gl.activeTexture(gl.TEXTURE0);
+  for (let i = 0; i < 2; i++) { manosU.set(manos[i].lmr, i * 42); radU[i] = manos[i].presencia > .5 ? manos[i].rs : 0; }
+  gl.uniform2fv(u.uMan, manosU); gl.uniform1fv(u.uRad, radU); gl.uniform1i(u.uPropio, D ? 1 : 0);
+  gl.uniform1f(u.uP, portal.p); gl.uniform1f(u.uT, reloj); gl.uniform1f(u.uBrillo, portal.brillo); gl.uniform2f(u.uPar, portal.parX, portal.parY);
+  cuadro();
+}
+/* Estela naranja mientras dibujas */
+function dibujarTrazos() {
+  const t = performance.now();
+  for (const m of manos) {
+    const T = m.trazo, n = T.length; if (n < 2) continue;
+    for (let i = 1; i <= n; i++) {
+      const a = T[i - 1], x = i < n ? T[i].x : m.lmr[16], y = i < n ? T[i].y : m.lmr[17], v = 1 - suave(.6, 1, (t - a.t) / CFG.trazoMs);
+      trazo(a.x, a.y, x, y, .004 + .006 * i / n, v * .95, v * .95, NARANJA);
+    }
+  }
+}
+
+/* ============================================================
+   10. Bucle de dibujo (ritmo de pantalla, separado del detector)
    ============================================================ */
 let videoNuevo = false, tVideo = 0, previo = 0, reloj = 0, corriendo = false;
 const ondaU = new Float32Array(16);
@@ -1275,7 +1433,7 @@ function animar(ahora, dt) {
     S.t = m.rs * op.tamano * (1 - .15 * a - .35 * fus.mix) * Math.max(.2, 1 + m.golpe) * (.7 + .3 * m.presencia);
     S.a = m.ra + (i ? -1 : 1) * fus.mix * 1.2;
     for (let j = 0; j < 42; j++) m.lmr[j] += (m.lm[j] + (j & 1 ? vy : vx) * lider - m.lmr[j]) * k;
-    S.alfa = m.presencia * (1 - suave(.25, .95, fus.mix)) * (1 - masc.ocul) * (m.disparo ? .2 : 1);
+    S.alfa = m.presencia * (1 - suave(.25, .95, fus.mix)) * (1 - masc.ocul) * (m.disparo || m.trazo.length > 3 ? .2 : 1);
     if (S.alfa > .05 && m.dis < .3) {
       const med = i;                                   // píxeles de la imagen viajan al punto medio
       emitir(i, a * a * 300 * (1 - fus.mix), dt, (x, y, r, gg, b) =>
@@ -1291,6 +1449,7 @@ function animar(ahora, dt) {
   });
   for (const o of ondas) o.t += dt;
   animarArana(ahora, dt, tau);
+  animarPortal(ahora, dt);
   moverParticulas(dt);
 }
 
@@ -1316,6 +1475,7 @@ function dibujar() {
   gl.uniform4fv(u.uOndas, ondaU);
   cuadro();
 
+  dibujarPortal();
   dibujarMascara();
 
   const A = imgs[0] ? imgs[0].tono : [1, 1, 1], B = imgs[1] ? imgs[1].tono : [1, 1, 1], a = fus.atraccion;
@@ -1384,7 +1544,7 @@ function bucle(ahora) {
 }
 
 /* ============================================================
-   10. Cámara, avisos y arranque
+   11. Cámara, avisos y arranque
    ============================================================ */
 let avisoHasta = 0, avisoFijo = false;
 function avisar(txt, ms = 0) {
